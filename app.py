@@ -175,6 +175,177 @@ class PublicMarket:
         out = {x["instId"]: {"last": _f(x["last"]), "ts": int(_f(x.get("ts")) or 0)} for x in (d.get("data") or []) if x["instId"] in insts}
         return {"source": "okx-public", "marks": out} if out else None
 
+
+    # ---------------- 多交易所汇总（全部是各家免费公开接口，无密钥）----------------
+    def _ex_binance(self, c):
+        s = c + "USDT"
+        mp = _http_json(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={s}")
+        mark = _f(mp.get("markPrice"))
+        oi = _f(_http_json(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={s}").get("openInterest"))
+        usd = oi * mark
+        try:  # 币本位永续（BTC 每张 100 USD，ETH 每张 10 USD）
+            d = _http_json(f"https://dapi.binance.com/dapi/v1/openInterest?symbol={c}USD_PERP")
+            usd += _f(d.get("openInterest")) * (100 if c == "BTC" else 10)
+        except Exception:
+            pass
+        chg = None
+        try:
+            h = _http_json(f"https://fapi.binance.com/futures/data/openInterestHist?symbol={s}&period=1h&limit=25")
+            v0, v1 = _f(h[0]["sumOpenInterestValue"]), _f(h[-1]["sumOpenInterestValue"])
+            chg = round((v1 / v0 - 1) * 100, 2) if v0 else None
+        except Exception:
+            pass
+        return {"oi_usd": usd, "chg": chg, "funding": _f(mp.get("lastFundingRate"))}
+
+    def _ex_okx(self, c):
+        usd = 0.0
+        for inst in (c + "-USDT-SWAP", c + "-USD-SWAP"):
+            try:
+                d = (_http_json(f"https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId={inst}").get("data") or [{}])[0]
+                usd += _f(d.get("oiUsd"))
+            except Exception:
+                if inst.endswith("USDT-SWAP"):
+                    raise
+        chg = None
+        try:
+            rows = _http_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId={c}-USDT-SWAP&period=1H").get("data") or []
+            rows = sorted(rows, key=lambda r: int(r[0]))
+            if len(rows) >= 2:
+                ref = next((r for r in reversed(rows) if int(rows[-1][0]) - int(r[0]) >= 24 * 3600e3), rows[0])
+                chg = round((_f(rows[-1][3]) / _f(ref[3]) - 1) * 100, 2) if _f(ref[3]) else None
+        except Exception:
+            pass
+        fr = None
+        try:
+            fr = _f((_http_json(f"https://www.okx.com/api/v5/public/funding-rate?instId={c}-USDT-SWAP").get("data") or [{}])[0].get("fundingRate"))
+        except Exception:
+            pass
+        return {"oi_usd": usd, "chg": chg, "funding": fr}
+
+    def _ex_bybit(self, c):
+        t = (_http_json(f"https://api.bybit.com/v5/market/tickers?category=linear&symbol={c}USDT")["result"]["list"] or [{}])[0]
+        usd = _f(t.get("singleOpenInterestValue")) or _f(t.get("openInterestValue")) / 2
+        try:  # 币本位：张数即 USD
+            ti = (_http_json(f"https://api.bybit.com/v5/market/tickers?category=inverse&symbol={c}USD")["result"]["list"] or [{}])[0]
+            usd += _f(ti.get("singleOpenInterest"))
+        except Exception:
+            pass
+        chg = None
+        try:
+            h = _http_json(f"https://api.bybit.com/v5/market/open-interest?category=linear&symbol={c}USDT&intervalTime=1h&limit=26")["result"]["list"]
+            now_c, old_c = _f(h[0]["singleOpenInterest"]), _f(h[min(24, len(h) - 1)]["singleOpenInterest"])
+            px_now, px_old = _f(t.get("lastPrice")), _f(t.get("prevPrice24h"))
+            if old_c and px_old:
+                chg = round((now_c * px_now / (old_c * px_old) - 1) * 100, 2)
+        except Exception:
+            pass
+        return {"oi_usd": usd, "chg": chg, "funding": _f(t.get("fundingRate"))}
+
+    def _ex_bitget(self, c):
+        t = (_http_json(f"https://api.bitget.com/api/v2/mix/market/ticker?symbol={c}USDT&productType=USDT-FUTURES")["data"] or [{}])[0]
+        return {"oi_usd": _f(t.get("holdingAmount")) * _f(t.get("markPrice") or t.get("lastPr")), "chg": None, "funding": _f(t.get("fundingRate"))}
+
+    def _ex_gate(self, c):
+        d = _http_json(f"https://api.gateio.ws/api/v4/futures/usdt/contracts/{c}_USDT")
+        usd = _f(d.get("position_size")) * _f(d.get("quanto_multiplier")) * _f(d.get("mark_price"))
+        return {"oi_usd": usd, "chg": None, "funding": _f(d.get("funding_rate"))}
+
+    def _ex_htx(self, c):
+        d = _http_json(f"https://api.hbdm.com/linear-swap-api/v1/swap_open_interest?contract_code={c}-USDT")
+        return {"oi_usd": _f((d.get("data") or [{}])[0].get("value")), "chg": None, "funding": None}
+
+    def _ex_kucoin(self, c):
+        sym = ("XBT" if c == "BTC" else c) + "USDTM"
+        d = _http_json(f"https://api-futures.kucoin.com/api/v1/contracts/{sym}")["data"]
+        return {"oi_usd": _f(d.get("openInterest")) * _f(d.get("multiplier")) * _f(d.get("markPrice")), "chg": None, "funding": _f(d.get("fundingFeeRate"))}
+
+    def _ex_deribit(self, c):
+        d = _http_json(f"https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency={c}&kind=future")["result"]
+        return {"oi_usd": sum(_f(x.get("open_interest")) for x in d), "chg": None, "funding": None}
+
+    EXCHANGES = [("binance", "Binance", "#f3ba2f"), ("okx", "OKX", "#e8e8ea"), ("bybit", "Bybit", "#f7a600"), ("bitget", "Bitget", "#1fb6c1"),
+                 ("gate", "Gate", "#2354e6"), ("htx", "HTX", "#2a7de1"), ("kucoin", "KuCoin", "#23af91"), ("deribit", "Deribit", "#12c2e9")]
+
+    def _ratios(self, c):
+        """各家公开的多空账户比 / 大户比，统一成“多头占比 %”。拿不到的交易所不出现。"""
+        out = {}
+        def put(key, label, fn):
+            try:
+                v = fn()
+                if v is not None:
+                    out[key] = {"label": label, "long_pct": round(v, 2)}
+            except Exception:
+                pass
+        put("binance_acc", "Binance 账户", lambda: _f(_http_json(f"https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol={c}USDT&period=1h&limit=1")[-1]["longAccount"]) * 100)
+        put("binance_top", "Binance 大户持仓", lambda: _f(_http_json(f"https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol={c}USDT&period=1h&limit=1")[-1]["longAccount"]) * 100)
+        put("bybit_acc", "Bybit 账户", lambda: _f(_http_json(f"https://api.bybit.com/v5/market/account-ratio?category=linear&symbol={c}USDT&period=1h&limit=1")["result"]["list"][0]["buyRatio"]) * 100)
+        put("bitget_acc", "Bitget 账户", lambda: _f(_http_json(f"https://api.bitget.com/api/v2/mix/market/account-long-short?symbol={c}USDT&period=1h")["data"][-1]["longAccountRatio"]) * 100)
+        def okx_acc():
+            r = _f(_http_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy={c}&period=1H")["data"][0][1])
+            return r / (1 + r) * 100 if r else None
+        def okx_top():
+            r = _f(_http_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/long-short-position-ratio-contract-top-trader?instId={c}-USDT-SWAP&period=1H")["data"][0][1])
+            return r / (1 + r) * 100 if r else None
+        put("okx_acc", "OKX 账户", okx_acc)
+        put("okx_top", "OKX 大户持仓", okx_top)
+        def gate_acc():
+            r = _f(_http_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={c}_USDT&interval=1h&limit=1")[-1]["lsr_account"])
+            return r / (1 + r) * 100 if r else None
+        put("gate_acc", "Gate 账户", gate_acc)
+        return out
+
+    def _liq_gate(self, c):
+        rows = _http_json(f"https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract={c}_USDT&interval=1h&limit=24")
+        lu = sum(_f(x.get("long_liq_usd_new") or x.get("long_liq_usd")) for x in rows)
+        su = sum(_f(x.get("short_liq_usd_new") or x.get("short_liq_usd")) for x in rows)
+        return {"long_usd": round(lu), "short_usd": round(su), "span_h": len(rows)}
+
+    def multi(self):
+        """BTC/ETH 永续合约：多交易所持仓量(OI)、资金费率、多空比、可见爆仓。每家独立容错。"""
+        from concurrent.futures import ThreadPoolExecutor
+        fns = {"binance": self._ex_binance, "okx": self._ex_okx, "bybit": self._ex_bybit, "bitget": self._ex_bitget,
+               "gate": self._ex_gate, "htx": self._ex_htx, "kucoin": self._ex_kucoin, "deribit": self._ex_deribit}
+        jobs = []
+        with ThreadPoolExecutor(14) as ex:
+            for c in ("BTC", "ETH"):
+                for k, (key, name, col) in enumerate(self.EXCHANGES):
+                    jobs.append((c, key, ex.submit(fns[key], c)))
+                jobs.append((c, "_ratio", ex.submit(self._ratios, c)))
+                jobs.append((c, "_liqgate", ex.submit(self._liq_gate, c)))
+            res = {}
+            for c, key, fut in jobs:
+                try:
+                    res[(c, key)] = fut.result(timeout=20)
+                except Exception:
+                    res[(c, key)] = None
+        out = {"source": "各交易所免费公开接口", "coins": {}, "exchanges": [{"id": k, "name": n, "color": col} for k, n, col in self.EXCHANGES]}
+        for c in ("BTC", "ETH"):
+            exs = {}
+            for key, name, col in self.EXCHANGES:
+                v = res.get((c, key))
+                if v and v.get("oi_usd", 0) > 0:
+                    exs[key] = {"oi_usd": round(v["oi_usd"]), "chg": v.get("chg"), "funding": v.get("funding")}
+                else:
+                    exs[key] = None
+            tot = sum(v["oi_usd"] for v in exs.values() if v)
+            ch = [(v["oi_usd"], v["chg"]) for v in exs.values() if v and v.get("chg") is not None]
+            chg_all = None
+            if ch:
+                now_sum = sum(o for o, _ in ch); old_sum = sum(o / (1 + g / 100) for o, g in ch)
+                chg_all = round((now_sum / old_sum - 1) * 100, 2) if old_sum else None
+            fr = [v["funding"] for v in exs.values() if v and v.get("funding") is not None]
+            w = [(v["oi_usd"], v["funding"]) for v in exs.values() if v and v.get("funding") is not None]
+            fr_avg = (sum(o * f for o, f in w) / sum(o for o, _ in w)) if w else None
+            ratios = res.get((c, "_ratio")) or {}
+            acc = [x["long_pct"] for k2, x in ratios.items() if k2.endswith("_acc")]
+            top = [x["long_pct"] for k2, x in ratios.items() if k2.endswith("_top")]
+            out["coins"][c] = {"total_usd": tot, "n_ok": sum(1 for v in exs.values() if v), "n_all": len(exs), "chg_all": chg_all,
+                               "chg_n": len(ch), "funding_avg": fr_avg, "exchanges": exs, "ratios": ratios,
+                               "acc_avg": round(sum(acc) / len(acc), 2) if acc else None, "acc_n": len(acc),
+                               "top_avg": round(sum(top) / len(top), 2) if top else None, "top_n": len(top),
+                               "liq_gate": res.get((c, "_liqgate"))}
+        return out if any(out["coins"][c]["n_ok"] for c in out["coins"]) else None
+
     def _senti_coin(self, c):
         ctval = {"BTC": 0.01, "ETH": 0.1}
         inst = c + "-USDT-SWAP"
@@ -602,6 +773,16 @@ def create_app(fetch_tickers=None, market=None):
             return jsonify(error="no_data", label=LABEL_V), 503
         sel = {i: v for i, v in val["marks"].items() if i in insts}
         return jsonify({"source": val["source"], "marks": sel, "stale": stale, "as_of": int(time.time()), "label": LABEL_V})
+
+    @app.route("/api/m/multi")
+    def multi():
+        bad = need_auth("multi", 300)
+        if bad:
+            return bad
+        val, stale = cached(("multi",), 120, mk.multi)
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, stale=stale, as_of=int(time.time()), label="公开数据，仅供参考，纸面观察，不是下单建议"))
 
     @app.route("/api/m/sentiment")
     def sentiment():

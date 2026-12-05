@@ -32,43 +32,86 @@ async function pullMarks(){
  try{ const r=await fetch("/api/m/marks?insts="+ins.join(","),{headers:{Authorization:"Bearer "+tok}}); if(!r.ok)return; const j=await r.json();
   Object.keys(j.marks||{}).forEach(k=>{ if(j.marks[k].last>0)marks.px[k]=j.marks[k].last; });
   const d=new Date(Date.now()+9*3600e3); marks.time=d.toISOString().slice(11,19); marks.live=!j.stale;
-  if((tab==="sig"||tab==="home")&&Date.now()-lastTouch>400){ const y=view.scrollTop; const f=tab==="sig"?sig:home; view.innerHTML=f(snap); view.scrollTop=y; } }catch(e){}
+  if(Date.now()-lastTouch>400){ if(tab==="home"){ const hl=document.getElementById("home-live"); if(hl)hl.innerHTML=homeLive(snap); } else if(tab==="sig"){ const y=view.scrollTop; view.innerHTML=sig(snap); view.scrollTop=y; } } }catch(e){}
 }
 function startMarks(){ stopMarks(); pullMarks(); marksTimer=setInterval(pullMarks,4000); }
 function stopMarks(){ if(marksTimer){clearInterval(marksTimer);marksTimer=null;} }
 
 
-/* ---------- 首页：衍生品情绪条（公开数据；爆仓只算 OKX 可见） ---------- */
-let senti=null, sentiAt=0;
+/* ---------- 首页：情绪仪表 + 多交易所持仓（各家免费公开接口，仅供参考） ---------- */
+let senti=null, multi=null, sentiAt=0, oiCoin=localStorage.getItem("qp_oi_coin")||"BTC";
 async function pullSenti(){
  const tok=localStorage.getItem(KEY); if(!tok||document.hidden||Date.now()-sentiAt<45000)return; sentiAt=Date.now();
  const H={headers:{Authorization:"Bearer "+tok}};
- try{ const [a,b]=await Promise.all([fetch("/api/m/sentiment",H),fetch("/api/m/ratio",H)]);
-  if(a.ok)senti=await a.json(); if(b.ok)ratio=await b.json();
-  if(tab==="home"){const y=view.scrollTop;view.innerHTML=home(snap);view.scrollTop=y;} }catch(e){}
+ try{ const [a,b]=await Promise.all([fetch("/api/m/sentiment",H),fetch("/api/m/multi",H)]);
+  if(a.ok)senti=await a.json(); if(b.ok)multi=await b.json();
+  paintSenti(); }catch(e){}
 }
+function paintSenti(){ if(tab!=="home")return; const b=document.getElementById("senti-box"); if(b&&snap)b.innerHTML=sentiHtml(snap); }
 const lastOf=a=>a&&a.length?a[a.length-1][1]:null;
-function fng(){ const f=senti&&senti.fng; if(!f)return ""; const c=f.value<=25?"dn":f.value>=75?"up":"gold"; const L={"Extreme Fear":"极度恐慌","Fear":"恐慌","Neutral":"中性","Greed":"贪婪","Extreme Greed":"极度贪婪"}[f.label]||f.label;
- return `<span class="tag ${f.value<=25?"no":f.value>=75?"ok":"warn"}">恐慌贪婪 ${f.value} ${L}</span>`; }
-function sentiBar(d){
- const wv=(d.feed&&d.feed.wv&&d.feed.wv.agg)||{}, now=Date.now();
- const coin=c=>{ const S=senti&&senti.coins&&senti.coins[c]||{}, R=ratio&&ratio.coins&&ratio.coins[c]||{}, W=wv[c]||{};
-  const fr=S.funding==null?null:S.funding*100, acc=lastOf(R.account), tp=lastOf(R.top_pos);
-  const liq=S.liq?`<span class="dn">多头 ${usd(S.liq.long_usd)}</span> / <span class="up">空头 ${usd(S.liq.short_usd)}</span> <span class="mut small">（OKX 可见，近 ${Math.max(1,Math.round((now-S.liq.since_ts)/60000))<90?Math.max(1,Math.round((now-S.liq.since_ts)/60000))+" 分钟":Math.round((now-S.liq.since_ts)/3600000)+" 小时"} ${S.liq.n} 笔）</span>`:`<span class="mut">--</span>`;
-  return `<div class="card sbar"><div class="row" style="padding-top:0"><b>${c}</b><span class="mut small">永续 · 公开数据</span></div>
-  <div class="grid2" style="margin:0">
-   <div class="kv"><div class="k">资金费率（8h）</div><div class="v ${fr==null?"mut":fr>0?"up":fr<0?"dn":"mut"}">${fr==null?"--":(fr>0?"+":"")+n(fr,4)+"%"}</div></div>
-   <div class="kv"><div class="k">持仓量 OI · ${S.oi_span_h||24}h</div><div class="v">${S.oi_usd==null?"--":usd(S.oi_usd)} <span class="small ${cls(S.oi_chg_pct)}">${S.oi_chg_pct==null?"":pc(S.oi_chg_pct,1)}</span></div></div>
-   <div class="kv"><div class="k">全市场 多空比（账户）</div><div class="v">${acc==null?"--":n(acc,2)}</div></div>
-   <div class="kv"><div class="k">OKX 大户 多空比（持仓）</div><div class="v">${tp==null?"--":n(tp,2)}</div></div></div>
-  <div class="row" style="border:0;padding:6px 0 0"><span class="small mut">追踪鲸鱼多头占</span><span class="small">${W.long_pct==null?"--":n(W.long_pct,1)+"%"} <span class="mut">（${usd(W.long_usd||0)} 多 / ${usd(W.short_usd||0)} 空）</span></span></div>
-  <div class="row" style="border:0;padding:3px 0 0;align-items:flex-start"><span class="small mut" style="white-space:nowrap">可见爆仓</span><span class="small" style="text-align:right">${liq}</span></div></div>`; };
- return `<div class="sec" style="margin-top:0">市场情绪 ${fng()}</div>${coin("BTC")}${coin("ETH")}
- <div class="mut small" style="margin:0 2px 10px">数据：OKX 公开接口、alternative.me；爆仓仅 OKX 可见部分，不是全网；纸面观察，不是下单建议。${senti?"":"（加载中…）"}</div>`; }
+const PAL={binance:"#f3ba2f",okx:"#e8e8ea",bybit:"#f7a600",bitget:"#1fb6c1",gate:"#3b6cff",htx:"#4aa3ff",kucoin:"#23af91",deribit:"#12c2e9"};
+const FNG_SEG=[["#e5484d",0,25],["#f08a3c",25,45],["#f2c94c",45,55],["#9ccc4a",55,75],["#27d17f",75,100]];
+function arcPath(cx,cy,r,a0,a1){ const p=a=>[cx+r*Math.cos(a*Math.PI/180),cy+r*Math.sin(a*Math.PI/180)]; const [x0,y0]=p(a0),[x1,y1]=p(a1); return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`; }
+function fngGauge(){
+ const f=senti&&senti.fng; if(!f)return `<div class="card fng"><div class="fng-big mut">恐慌贪婪指数</div><div class="mut small">${senti?"暂无数据":"加载中…"}</div></div>`;
+ const v=Math.max(0,Math.min(100,f.value)), ang=180+v*1.8, col=(FNG_SEG.find(s=>v<=s[2])||FNG_SEG[4])[0];
+ const L={"Extreme Fear":"极度恐慌","Fear":"恐慌","Neutral":"中性","Greed":"贪婪","Extreme Greed":"极度贪婪"}[f.label]||f.label;
+ const nx=150+98*Math.cos(ang*Math.PI/180), ny=150+98*Math.sin(ang*Math.PI/180);
+ const segs=FNG_SEG.map(s=>`<path d="${arcPath(150,150,118,180+s[1]*1.8+(s[1]?1:0),180+s[2]*1.8-1)}" stroke="${s[0]}" stroke-width="30" fill="none"/>`).join("");
+ return `<div class="card fng"><div class="fng-t">恐慌 / 贪婪指数</div>
+ <svg viewBox="0 0 300 168" class="fng-svg" aria-label="恐慌贪婪 ${v}">${segs}
+  <line x1="150" y1="150" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="#fff" stroke-width="5" stroke-linecap="round"/><circle cx="150" cy="150" r="9" fill="#fff"/>
+  <text x="22" y="166" class="fng-e" fill="#e5484d">0 恐慌</text><text x="278" y="166" text-anchor="end" class="fng-e" fill="#27d17f">贪婪 100</text></svg>
+ <div class="fng-num" style="color:${col}">${v}</div><div class="fng-lab" style="color:${col}">${esc(L)}</div>
+ <div class="mut small" style="margin-top:4px">昨日 ${f.prev==null?"--":f.prev} · 来源 alternative.me · 仅供参考</div></div>`; }
+/* 圆环：frac 0~1；split=[a,b] 两段（多/空）；中心大字 */
+function ring(o){ const R=34,C=2*Math.PI*R; let arcs="";
+ if(o.split){ const [a,b]=o.split, t=(a+b)||1, la=a/t*C, lb=b/t*C; arcs=`<circle cx="50" cy="50" r="${R}" class="rg-bg"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:var(--up);stroke-dasharray:${la.toFixed(1)} ${(C-la).toFixed(1)}"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:var(--dn);stroke-dasharray:${lb.toFixed(1)} ${(C-lb).toFixed(1)};stroke-dashoffset:${(-la).toFixed(1)}"/>`; }
+ else { const fr=Math.max(0,Math.min(1,o.frac||0)); arcs=`<circle cx="50" cy="50" r="${R}" class="rg-bg"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:${o.color||"var(--gold)"};stroke-dasharray:${(fr*C).toFixed(1)} ${C.toFixed(1)}"/>`; }
+ return `<div class="rg"><svg viewBox="0 0 100 100"><g transform="rotate(-90 50 50)">${arcs}</g><text x="50" y="${o.sub?48:54}" class="rg-n" style="fill:${o.numColor||"#fff"}">${esc(o.num)}</text>${o.sub?`<text x="50" y="64" class="rg-s">${esc(o.sub)}</text>`:""}</svg><div class="rg-l">${esc(o.label)}</div><div class="rg-d">${esc(o.note||"")}</div></div>`; }
+function donut(M){ const R=70,C=2*Math.PI*R, ex=(multi&&multi.exchanges)||[]; let off=0, segs="";
+ const rows=ex.map(e=>({e,v:M.exchanges[e.id]})).filter(x=>x.v);
+ rows.forEach(x=>{ const len=x.v.oi_usd/M.total_usd*C; segs+=`<circle cx="100" cy="100" r="${R}" fill="none" stroke="${PAL[x.e.id]||"#888"}" stroke-width="30" stroke-dasharray="${Math.max(0,len-1.2).toFixed(1)} ${(C-Math.max(0,len-1.2)).toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`; off+=len; });
+ const chg=M.chg_all; const u=x=>x>=1e9?"$"+n(x/1e9,2)+"B":"$"+n(x/1e6,0)+"M";
+ return `<svg viewBox="0 0 200 200" class="donut"><g transform="rotate(-90 100 100)">${segs}</g><text x="100" y="94" class="dn-n">${u(M.total_usd)}</text><text x="100" y="116" class="dn-s">${oiCoin} 永续 OI 合计</text><text x="100" y="134" class="dn-c" style="fill:${chg==null?"#8896a5":chg>=0?"var(--up)":"var(--dn)"}">${chg==null?"24h --":"24h "+(chg>0?"+":"")+n(chg,1)+"%"}</text></svg>`; }
+function sentiHtml(d){
+ const M=multi&&multi.coins&&multi.coins[oiCoin], ex=(multi&&multi.exchanges)||[], W=((d.feed&&d.feed.wv&&d.feed.wv.agg)||{})[oiCoin]||{}, S=(senti&&senti.coins&&senti.coins[oiCoin])||{};
+ const u=x=>x>=1e9?"$"+n(x/1e9,2)+"B":x>=1e6?"$"+n(x/1e6,0)+"M":"$"+n(x/1e3,0)+"K";
+ let h=fngGauge();
+ h+=`<div class="sec" style="margin:14px 0 8px;display:flex;justify-content:space-between;align-items:center"><span>多交易所持仓（合约 OI）</span><span class="chips2" style="margin:0">${["BTC","ETH"].map(c=>`<button type="button" data-oi="${c}" class="${oiCoin===c?"on":""}">${c}</button>`).join("")}</span></div>`;
+ if(!M){ h+=`<div class="card mut">${multi?"暂无数据":"加载中…"}</div>`; }
+ else{
+  h+=`<div class="card"><div class="oi-wrap">${donut(M)}<div class="oi-list">${ex.map(e=>{const v=M.exchanges[e.id]; return v?`<div class="oi-r"><i style="background:${PAL[e.id]}"></i><span class="nm">${esc(e.name)}</span><span class="vl">${u(v.oi_usd)}</span><span class="sh">${n(v.oi_usd/M.total_usd*100,1)}%</span><span class="ch ${v.chg==null?"mut":cls(v.chg)}">${v.chg==null?"—":(v.chg>0?"+":"")+n(v.chg,1)+"%"}</span></div>`:`<div class="oi-r mut"><i style="background:#444"></i><span class="nm">${esc(e.name)}</span><span class="vl">—</span><span class="sh">—</span><span class="ch">—</span></div>`;}).join("")}</div></div>
+  <div class="oi-h"><span></span><span class="nm">交易所</span><span class="vl">OI(USD)</span><span class="sh">占比</span><span class="ch">24h</span></div>
+  <div class="mut small" style="margin-top:6px">${M.n_ok}/${M.n_all} 家取到数据（失败显示 —）。USDT 本位+币本位合计；24h 变化只含有历史接口的 ${M.chg_n} 家（Binance/OKX/Bybit），其余 —。Bybit 按单边计，避免重复计算。</div></div>`;
+  // ring gauges
+  const fr=M.funding_avg==null?null:M.funding_avg*100, chg=M.chg_all;
+  const liqO=S.liq||{long_usd:0,short_usd:0}, lg=M.liq_gate||{long_usd:0,short_usd:0}, lL=liqO.long_usd+lg.long_usd, lS=liqO.short_usd+lg.short_usd;
+  const rings=[
+   ring({label:"资金费率(8h 均值)",num:fr==null?"--":(fr>0?"+":"")+n(fr,4)+"%",frac:fr==null?0:Math.abs(fr)/0.05,color:fr==null?"#555":fr>=0?"var(--up)":"var(--dn)",note:"按 OI 加权 · "+M.n_ok+"家"}),
+   ring({label:"OI 24h 变化",num:chg==null?"--":(chg>0?"+":"")+n(chg,1)+"%",frac:chg==null?0:Math.abs(chg)/30,color:chg==null?"#555":chg>=0?"var(--up)":"var(--dn)",note:M.chg_n+" 家合计"}),
+   ring({label:"多空账户比",num:M.acc_avg==null?"--":n(M.acc_avg,0)+"%",sub:M.acc_avg==null?"":"多头",split:M.acc_avg==null?null:[M.acc_avg,100-M.acc_avg],note:"等权平均 · "+M.acc_n+" 家"}),
+   ring({label:"大户持仓多空",num:M.top_avg==null?"--":n(M.top_avg,0)+"%",sub:M.top_avg==null?"":"多头",split:M.top_avg==null?null:[M.top_avg,100-M.top_avg],note:"Binance/OKX 大户"}),
+   ring({label:"追踪鲸鱼多头占",num:W.long_pct==null?"--":n(W.long_pct,0)+"%",sub:W.long_pct==null?"":"多头",split:W.long_pct==null?null:[W.long_pct,100-W.long_pct],note:"Hyperliquid "+((W.n_long||0)+(W.n_short||0))+" 个地址"}),
+   ring({label:"可见爆仓 多/空",num:(lL+lS)?u(lL+lS):"--",sub:(lL+lS)?"多"+n(lL/(lL+lS)*100,0)+"%":"",split:(lL+lS)?[lS,lL]:null,note:"Gate 24h + OKX 可见"})];
+  h+=`<div class="sec" style="margin:14px 0 8px">${oiCoin} 指标仪表</div><div class="card"><div class="rgs">${rings.join("")}</div>
+  <div class="mut small" style="margin-top:8px">圆环：多头 <b class="up">绿</b> / 空头 <b class="dn">红</b>（可在「我的」切换颜色方向）。爆仓圆环：红 = 多头被强平、绿 = 空头被强平，中心为合计金额；Binance / Bybit / Bitget 没有公开爆仓接口，未计入。</div></div>`;
+  // per-exchange ratios
+  const rt=Object.keys(M.ratios||{}).map(k=>[k,M.ratios[k]]);
+  h+=`<div class="card"><h3 style="margin-top:0">各交易所 多空比（多头占比）</h3>${rt.map(([k,x])=>`<div class="ls-r"><span class="nm">${esc(x.label)}</span><div class="ls-b"><i class="l" style="width:${x.long_pct}%"></i><i class="s" style="width:${100-x.long_pct}%"></i></div><span class="pc">${n(x.long_pct,1)}%</span></div>`).join("")||`<div class="mut">暂无</div>`}
+   <div class="mut small" style="margin-top:6px">账户比 = 持多/持空的账户数；大户 = 头部账户持仓。口径各家不同，OI 加权的是资金费率，其余为等权，仅供参考。</div></div>
+  <div class="card"><h3 style="margin-top:0">可见爆仓（近段）</h3>
+   <div class="row" style="padding:5px 0"><span>OKX 可见 ${S.liq?"近 "+Math.max(1,Math.round((Date.now()-S.liq.since_ts)/60000))+" 分钟 "+S.liq.n+" 笔":""}</span><span><span class="dn">多 ${u(liqO.long_usd)}</span> / <span class="up">空 ${u(liqO.short_usd)}</span></span></div>
+   <div class="row" style="padding:5px 0"><span>Gate 近 ${lg.span_h||24} 小时</span><span><span class="dn">多 ${u(lg.long_usd)}</span> / <span class="up">空 ${u(lg.short_usd)}</span></span></div>
+   <div class="mut small">Binance、Bybit、Bitget、HTX、KuCoin、Deribit 无免费公开爆仓历史，因此此项是「部分交易所」，不是全网。</div></div>`;
+ }
+ h+=`<div class="mut small" style="margin:0 2px 10px">数据：Binance / OKX / Bybit / Bitget / Gate / HTX / KuCoin / Deribit 免费公开接口 + alternative.me；仅供参考，纸面观察，不是下单建议。</div>`;
+ return h; }
 
-function home(d){const h=d.home,t=d.signals.trend_a;
+function home(d){ return `<div id="senti-box">${sentiHtml(d)}</div><div id="home-live">${homeLive(d)}</div>`; }
+function homeLive(d){const h=d.home,t=d.signals.trend_a;
  const eqs=h.sleeves.map(s=>sleeveEq(s)), tot=eqs.reduce((a,b)=>a+b,0), pnl=(tot/h.total_capital-1)*100;
- return sentiBar(d)+`<div class="card"><div class="mut small">纸面总权益（5 个策略账本合计，虚拟，随行情实时）</div>
+ return `<div class="card"><div class="mut small">纸面总权益（5 个策略账本合计，虚拟，随行情实时）</div>
  <div class="big">${n(tot)} <span class="small mut">USDT</span></div>
  <div class="${cls(pnl)} mid">${pc(pnl)}</div><div class="mut small">虚拟本金 ${n(h.total_capital,0)} · ${liveLabel()}</div></div>
  <div class="grid2"><div class="kv"><div class="k">最大回撤（最差账本）</div><div class="v dn">-${n(h.max_dd_pct)}%</div></div>
@@ -208,6 +251,7 @@ async function activate(){
  }catch(e){$("#err").textContent="网络不可用";}}
 $("#go").onclick=activate; $("#code").addEventListener("keydown",e=>{if(e.key==="Enter")activate();});
 document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render();});
+view.addEventListener("click",e=>{ const b=e.target.closest("[data-oi]"); if(!b)return; oiCoin=b.dataset.oi; try{localStorage.setItem("qp_oi_coin",oiCoin);}catch(x){} paintSenti(); });
 setInterval(()=>{ if(!document.hidden&&localStorage.getItem(KEY)&&snap&&tab!=="trade"){ const y=view.scrollTop; load().then(()=>{ if(tab!=="trade")view.scrollTop=y; }); } },60000);
 let lastTouch=0; document.addEventListener("pointerdown",()=>{lastTouch=Date.now();},{passive:true});
 document.addEventListener("visibilitychange",()=>{
