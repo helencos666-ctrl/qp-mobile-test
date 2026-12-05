@@ -1,8 +1,10 @@
 """韩国量化大叔 · 手机版（测试实例）。只读数据快照 + 7 天试用码访问。
 【纸面模拟，不是真实交易】无下单/提现/划转代码，不读任何交易所密钥，策略逻辑不在本服务里。
 环境变量：QP_SECRET（令牌签名密钥，必填）、QP_CODE_SHA256（试用码的 sha256，必填）、
-QP_CODE_EXPIRES（试用码整体失效日期 YYYY-MM-DD，可选）、QP_DATA_KEY（解密 data/snapshot.enc 的密钥）。没有 QP_ADMIN_TOKEN，也没有 /admin。"""
-import base64, hashlib, hmac, json, os, time
+QP_CODE_EXPIRES（试用码整体失效日期 YYYY-MM-DD，可选，只约束试用码）、QP_DATA_KEY（解密 data/snapshot.enc 的密钥）、
+QP_OWNER_ACCESS_CODE 或 QP_OWNER_CODE_SHA256（主人码，长期有效，不限设备；比较时忽略大小写、空格和横杠）。
+不要把主人码写入日志或响应。没有 QP_ADMIN_TOKEN，也没有 /admin。"""
+import base64, hashlib, hmac, json, os, secrets, time
 from collections import defaultdict, deque
 from flask import Flask, request, jsonify, send_from_directory, abort, make_response
 
@@ -10,7 +12,35 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SNAP = os.path.join(HERE, "data", "snapshot.json")      # 本机/测试用明文（不进仓库）
 SNAP_ENC = os.path.join(HERE, "data", "snapshot.enc")  # 部署用：Fernet 加密，密钥在环境变量 QP_DATA_KEY
 TRIAL_SECONDS = 7 * 86400
+OWNER_SECONDS = 10 * 365 * 86400  # 主人码：长期有效（10 年），不是 7 天试用
 LABEL = "【纸面模拟，不是真实交易】"
+
+
+def _sha256_hex(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def normalize_owner_code(s):
+    """忽略首尾空白、中间空格/横杠，大小写不敏感，方便手机输入。"""
+    return "".join(str(s).split()).replace("-", "").casefold()
+
+
+def matches_owner(code):
+    """用哈希比较，避免明文出现在异常信息里。环境变量里的值也不回显。"""
+    got = normalize_owner_code(code)
+    if not got:
+        return False
+    got_h = _sha256_hex(got)
+    raw = os.environ.get("QP_OWNER_ACCESS_CODE", "")
+    want_h = (os.environ.get("QP_OWNER_CODE_SHA256") or "").strip().lower()
+    ok = False
+    if raw:
+        want = normalize_owner_code(raw)
+        if want:
+            ok = hmac.compare_digest(got_h, _sha256_hex(want))
+    if want_h and len(want_h) == 64 and all(c in "0123456789abcdef" for c in want_h):
+        ok = ok or hmac.compare_digest(got_h, want_h)
+    return ok
 
 
 def create_app():
@@ -31,9 +61,6 @@ def create_app():
     def sign(payload):
         return hmac.new(secret(), payload.encode(), hashlib.sha256).hexdigest()[:40]
 
-    def make_token(iat, exp):
-        p = base64.urlsafe_b64encode(json.dumps({"iat": iat, "exp": exp}).encode()).decode().rstrip("=")
-        return p + "." + sign(p)
 
     def parse_token(tok):
         try:
@@ -113,30 +140,48 @@ def create_app():
     def healthz():
         return jsonify(ok=True)
 
+    def make_token(iat, exp, plan="trial"):
+        p = base64.urlsafe_b64encode(json.dumps({"iat": iat, "exp": exp, "plan": plan, "jti": secrets.token_hex(8)}).encode()).decode().rstrip("=")
+        return p + "." + sign(p)
+
     @app.route("/api/activate", methods=["POST"])
     def activate():
-        if limited("act", 8):
+        if limited("act", 30):
             return jsonify(error="rate_limited"), 429
+        if not secret():
+            return jsonify(error="not_configured"), 503
         want = os.environ.get("QP_CODE_SHA256", "").lower()
-        if not want or not secret():
+        owner_configured = bool(os.environ.get("QP_OWNER_ACCESS_CODE") or os.environ.get("QP_OWNER_CODE_SHA256"))
+        if not want and not owner_configured:
             return jsonify(error="not_configured"), 503
         body = request.get_json(silent=True) or {}
-        code = str(body.get("code", "")).strip().upper().replace(" ", "")
-        if not hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), want):
-            return jsonify(error="bad_code"), 403
+        raw_code = str(body.get("code", ""))
         now = time.time()
+        old = parse_token(str(body.get("token", "")))
+
+        if matches_owner(raw_code):
+            if old and old.get("plan") == "owner":
+                tok, exp = body["token"], old["exp"]
+            else:
+                exp = now + OWNER_SECONDS
+                tok = make_token(int(now), int(exp), "owner")
+            return jsonify(token=tok, expires_at=int(exp), plan="owner", label=LABEL)
+
+        # 试用码：保持原规范化（去空格、转大写），与已存哈希兼容
+        code = raw_code.strip().upper().replace(" ", "")
+        if not want or not hmac.compare_digest(_sha256_hex(code), want):
+            return jsonify(error="bad_code"), 403
         dl = code_deadline()
         if dl and now > dl:
             return jsonify(error="code_expired"), 403
-        old = parse_token(str(body.get("token", "")))
-        if old:  # 同一设备重复输入不续期
+        if old and old.get("plan") != "owner":
             tok, exp = body["token"], old["exp"]
         else:
             exp = now + TRIAL_SECONDS
             if dl:
                 exp = min(exp, dl)
-            tok = make_token(int(now), int(exp))
-        return jsonify(token=tok, expires_at=int(exp), label=LABEL)
+            tok = make_token(int(now), int(exp), "trial")
+        return jsonify(token=tok, expires_at=int(exp), plan="trial", label=LABEL)
 
     @app.route("/api/m/snapshot")
     def snapshot():
@@ -148,8 +193,13 @@ def create_app():
         d = load_snapshot()
         if d is None:
             return jsonify(error="no_snapshot"), 503
-        d["license"] = {"plan": "7 天试用", "issued_at": t["iat"], "expires_at": t["exp"],
-                        "days_left": max(0, round((t["exp"] - time.time()) / 86400, 1))}
+        kind = t.get("plan") or "trial"
+        if kind == "owner":
+            d["license"] = {"plan": "长期访问", "kind": "owner", "issued_at": t["iat"], "expires_at": t["exp"],
+                            "days_left": None}
+        else:
+            d["license"] = {"plan": "7 天试用", "kind": "trial", "issued_at": t["iat"], "expires_at": t["exp"],
+                            "days_left": max(0, round((t["exp"] - time.time()) / 86400, 1))}
         return jsonify(d)
 
     @app.route("/admin")

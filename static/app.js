@@ -59,11 +59,11 @@ function feed(d){const f=d.feed;
  <div class="sec">最近平仓</div>
  ${f.kol.closed.map(k=>`<div class="row" style="align-items:flex-start"><div class="feedtxt"><b>${esc(k.symbol)}</b> ${k.side==="long"?"多":"空"}<br><span class="mut small">${esc(k.claim)}</span></div><b class="${cls(k.pnl)}">${k.pnl==null?"—":pc(k.pnl,2).replace("%","")}</b></div>`).join("")}</div>`;}
 
-function me(d){const l=d.license,m=d.me,exp=new Date(l.expires_at*1000);
+function me(d){const l=d.license,m=d.me,exp=new Date(l.expires_at*1000),owner=l.kind==="owner";
  return `<div class="card"><h3>授权状态</h3>
  <div class="row"><span class="mut">当前</span><b class="gold">${esc(l.plan)}</b></div>
- <div class="row"><span class="mut">剩余</span><b>${n(l.days_left,1)} 天</b></div>
- <div class="row"><span class="mut">到期</span><span>${exp.getFullYear()}-${String(exp.getMonth()+1).padStart(2,"0")}-${String(exp.getDate()).padStart(2,"0")}</span></div></div>
+ ${owner?`<div class="row"><span class="mut">有效期</span><b>长期</b></div>`:`<div class="row"><span class="mut">剩余</span><b>${n(l.days_left,1)} 天</b></div>
+ <div class="row"><span class="mut">到期</span><span>${exp.getFullYear()}-${String(exp.getMonth()+1).padStart(2,"0")}-${String(exp.getDate()).padStart(2,"0")}</span></div>`}</div>
  <div class="card"><h3>价格</h3><div class="row"><span>月付</span><b>29 USDT / 30 天</b></div>
  <div class="row"><span>免费试用</span><b>${m.trial_days} 天</b></div>
  <div class="mut small" style="margin-top:6px">${esc(m.promo)}</div><div class="mut small">${esc(m.refund)}</div>
