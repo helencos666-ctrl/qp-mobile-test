@@ -14,6 +14,8 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from liq import LiqCollector
 import callers as callers_mod
+import leads as leads_mod
+import moves as moves_mod
 SNAP = os.path.join(HERE, "data", "snapshot.json")      # 本机/测试用明文（不进仓库）
 SNAP_ENC = os.path.join(HERE, "data", "snapshot.enc")  # 部署用：Fernet 加密，密钥在环境变量 QP_DATA_KEY
 TRIAL_SECONDS = 7 * 86400
@@ -745,6 +747,13 @@ def create_app(fetch_tickers=None, market=None, start_liq=None, terminal_transpo
             return jsonify(error="no_snapshot"), 503
         d["snapshot_source"] = d.pop("_src", "bundled")
         d["server_time"] = int(time.time())
+        try:
+            feed = d.setdefault("feed", {})
+            wv = feed.setdefault("wv", {})
+            wv["timeline"] = moves_mod.merge_timeline(wv.get("timeline") or [], d["server_time"])
+            wv["tl_sum"] = moves_mod.summarize(wv["timeline"])
+        except Exception:
+            pass
         kind = t.get("plan") or "trial"
         if kind == "owner":
             d["license"] = {"plan": "长期访问", "kind": "owner", "issued_at": t["iat"], "expires_at": t["exp"],
@@ -890,6 +899,16 @@ def create_app(fetch_tickers=None, market=None, start_liq=None, terminal_transpo
         if not val:
             return jsonify(error="no_data", label=LABEL_V), 503
         return jsonify(dict(val, stale=stale, as_of=int(time.time()), label=val.get("label") or "仅供参考，纸面观察，未经核实，不是下单建议"))
+
+    @app.route("/api/m/leads")
+    def leads():
+        bad = need_auth("leads", 120)
+        if bad:
+            return bad
+        val, stale = cached(("leads",), 120, leads_mod.build)
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, stale=stale, label=val.get("label") or "仅供参考，未经核实，不是下单建议"))
 
     @app.route("/api/m/sentiment")
     def sentiment():

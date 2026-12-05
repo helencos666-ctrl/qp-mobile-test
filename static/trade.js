@@ -183,7 +183,8 @@ function skeleton() {
       <span>今日盈亏 <b id="eq-day">--</b></span>
     </div>
   </div>
-  <div class="tr-pairbar"><button type="button" id="tr-pair"><span id="tr-pname">BTC/USDT</span><span class="tr-tag" id="tr-ptag">永续</span><span style="font-size:12px;color:#8a8a90">▾</span></button></div>
+  <div class="tr-ref-note" id="tr-ref-note" hidden>仅供参考，不构成建议</div>
+    <div class="tr-pairbar"><button type="button" id="tr-pair"><span id="tr-pname">BTC/USDT</span><span class="tr-tag" id="tr-ptag">永续</span><span style="font-size:12px;color:#8a8a90">▾</span></button></div>
   <div class="tr-stats">
     <div><div id="h-last" class="up">--</div><div class="vv" id="h-chg">--</div><div class="lb" id="h-mark">标记 --</div></div>
     <div><div class="lb">24小时最高</div><div class="vv" id="h-hi">--</div><div class="lb">24小时最低</div><div class="vv" id="h-lo">--</div></div>
@@ -1172,6 +1173,24 @@ function patchBottom() {
   }
 }
 
-window.QPTrade = { levels: chartLevels, show, hide, redraw: () => { if (root) { requestChart(); renderAll(); } }, chartVis: () => vis, chartOff: () => off, pinch: chartPinch, pan: chartPan, resetView: resetChartView, setFs, isFs: () => !!ui.fs, qtyState: () => ({ qty: ui.qty, unit: ui.unit, display: ($("#o-qty") || {}).value || "", pct: ui.pct, lot: lotOf(ui.asset), hint: ui.pctHint || "" }), setPct, mm: () => S.getMarginMode(book, ui.asset),
+function openPreset(p) {
+  const raw = String((p && p.asset) || "").toUpperCase();
+  const a = raw.replace(/-USDT-SWAP$/, "").replace(/-USDC-SWAP$/, "").replace(/USDT$/, "").replace(/USDC$/, "");
+  const note = $("#tr-ref-note");
+  if (!S.ASSETS.includes(a)) {
+    if (note) { note.hidden = false; note.textContent = "模拟盘暂不支持 " + (a || raw) + " · 仅供参考，不构成建议"; }
+    toast("模拟盘暂不支持 " + (a || raw) + " · 仅供参考，不构成建议");
+    return false;
+  }
+  ui.mkt = "perp"; ui.asset = a; ui.dir = "open";
+  ui.actSide = (p && (p.side === "short" || p.side === "sell")) ? "short" : "long";
+  ui.qty = ""; ui.pct = 0; saveUI();
+  candles = []; periodC = []; sel = -1; off = 0; bk = null;
+  if (note) { note.hidden = false; note.textContent = "已切换到 " + a + " " + (ui.actSide === "short" ? "空" : "多") + " · 仅供参考，不构成建议"; }
+  if (root) { renderAll(true); loop(); candleLoop(); }
+  toast("已切换到 " + a + " " + (ui.actSide === "short" ? "空" : "多") + " · 仅供参考，不构成建议");
+  return true;
+}
+window.QPTrade = { levels: chartLevels, show, hide, redraw: () => { if (root) { requestChart(); renderAll(); } }, chartVis: () => vis, chartOff: () => off, pinch: chartPinch, pan: chartPan, resetView: resetChartView, setFs, isFs: () => !!ui.fs, openPreset, qtyState: () => ({ qty: ui.qty, unit: ui.unit, display: ($("#o-qty") || {}).value || "", pct: ui.pct, lot: lotOf(ui.asset), hint: ui.pctHint || "" }), setPct, mm: () => S.getMarginMode(book, ui.asset),
   equity: () => ({ total: S.equity(book, px.prices), cash: book.cash, margin: S.marginUsed(book), upnl: book.positions.reduce((s,p)=>s+posView(p).pnl,0), day: dayAnchor(S.equity(book, px.prices)) }) };
 })();

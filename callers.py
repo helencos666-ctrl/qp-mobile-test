@@ -19,6 +19,7 @@ ONCHAIN = [
     {
         "id": "machi", "name": "麻吉大哥", "name_en": "Machi Big Brother",
         "addr": "0x020ca66c30bec2c4fe3861a94e4db4a498a35872",
+        "region": "台湾",
         "attr": "公开报道归属、未经核实",
         "sources": [
             {"name": "Arkham / JoinEm 转述", "url": "https://joinem.xyz/whale/machi-big-brother"},
@@ -29,11 +30,22 @@ ONCHAIN = [
     {
         "id": "wynn", "name": "James Wynn", "name_en": "James Wynn",
         "addr": "0x5078c2fbea2b2ad61bc840bc023e35fce56bedb6",
+        "region": "未公开",
         "attr": "公开报道归属、未经核实",
         "sources": [
             {"name": "Arkham", "url": "https://arkm.com/explorer/address/0x5078c2fbea2b2ad61bc840bc023e35fce56bedb6"},
             {"name": "DL News / OptimistFi 转述", "url": "https://optimistfi.com/perps/traders/james-wynn"},
             {"name": "The Block（2025-05 报道同一地址）", "url": "https://optimistfi.com/perps/traders/james-wynn"},
+        ],
+    },
+    {
+        "id": "aguila", "name": "AguilaTrades", "name_en": "AguilaTrades",
+        "addr": "0x1f250df59a777d61cb8bd043c12970f3afe4f925",
+        "region": "未公开",
+        "attr": "公开报道归属、未经核实",
+        "sources": [
+            {"name": "Lookonchain（2026-10 点名同一地址）", "url": "https://lookonchain.com/feeds/76547"},
+            {"name": "Hypurrscan / Lookonchain 报道中的地址页", "url": "https://hypurrscan.io/address/0x1f250Df59A777d61Cb8bd043c12970F3AFE4F925"},
         ],
     },
 ]
@@ -127,8 +139,8 @@ def fetch_hl(person):
     av = _f((st.get("marginSummary") or {}).get("accountValue"), 0) or 0
     return {
         "id": person["id"], "name": person["name"], "name_en": person.get("name_en") or "",
-        "kind": "onchain", "venue": "Hyperliquid", "addr": addr,
-        "attr": person["attr"], "sources": person.get("sources") or [],
+        "kind": "onchain", "venue": "Hyperliquid", "addr": addr, "region": person.get("region") or "未公开",
+        "attr": person["attr"], "sources": person.get("sources") or [], "fetched_at": int(time.time()),
         "account_value": av, "upnl": upnl,
         "realized": {
             "all": _period_pnl(pf, "perpAllTime") or _period_pnl(pf, "allTime"),
@@ -266,7 +278,7 @@ def load_extra_x():
 def build():
     people = []
     errors = {}
-    with ThreadPoolExecutor(4) as ex:
+    with ThreadPoolExecutor(6) as ex:
         futs = {ex.submit(fetch_hl, p): p["id"] for p in ONCHAIN}
         futs[ex.submit(load_aoying)] = "aoying"
         futs[ex.submit(load_extra_x)] = "x_extra"
@@ -280,15 +292,7 @@ def build():
                     people.append(val)
             except Exception as e:
                 errors[k] = type(e).__name__ + ":" + str(e)[:80]
-                if k in ("machi", "wynn"):
-                    src = next(p for p in ONCHAIN if p["id"] == k)
-                    people.append({
-                        "id": src["id"], "name": src["name"], "name_en": src.get("name_en") or "",
-                        "kind": "onchain", "venue": "Hyperliquid", "addr": src["addr"],
-                        "attr": src["attr"], "sources": src.get("sources") or [],
-                        "account_value": None, "upnl": None, "realized": {"all": None, "30d": None, "7d": None, "1d": None},
-                        "positions": [], "recent": [], "label": LABEL_CHAIN, "error": True,
-                    })
+                # 拉不到完整实时数据的不收录（不放「—」占位）
     # 喊单排行：链上按 30 日已实现，纸面按累计估算，分组不混排成同一口径
     chain = [p for p in people if p.get("kind") == "onchain"]
     paper = [p for p in people if p.get("kind") == "x"]

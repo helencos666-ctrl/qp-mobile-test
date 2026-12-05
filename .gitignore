@@ -3,3 +3,4 @@ __pycache__/
 data/snapshot.json
 data/liq_buckets.json
 data/state/
+data/whale_moves.json
