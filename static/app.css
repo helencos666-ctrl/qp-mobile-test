@@ -33,3 +33,27 @@ input,button{font-family:inherit}
 #code{width:100%;font-size:17px;padding:14px;border-radius:12px;border:1px solid var(--line);background:#0f151c;color:var(--tx);text-align:center;letter-spacing:1px;margin-top:14px;-webkit-user-select:text;user-select:text;-webkit-appearance:none}
 #go{width:100%;margin-top:12px;padding:14px;border:0;border-radius:12px;background:var(--gold);color:#1a1405;font-size:17px;font-weight:700}
 .sec{color:var(--mut);font-size:12px;margin:14px 2px 6px}.feedtxt{font-size:13px;line-height:1.45}
+
+nav#tabs button{flex:1;min-width:0;padding:7px 0 5px;font-size:10px}
+nav#tabs i{font-size:18px;line-height:20px}
+.seg,.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.seg button,.chips button{flex:1;min-height:44px;min-width:48px;border-radius:12px;border:1px solid var(--line);background:#0f151c;color:var(--tx);font-size:15px;font-weight:600}
+.chips button{flex:0 1 auto;padding:0 12px}
+.seg button.on,.chips button.on{background:var(--gold);color:#1a1405;border-color:var(--gold)}
+.seg button.on.buy{background:var(--up);color:#04140c;border-color:var(--up)}
+.seg button.on.sell{background:var(--dn);color:#fff;border-color:var(--dn)}
+#sim-amount{width:100%;font-size:16px;padding:14px;border-radius:12px;border:1px solid var(--line);background:#0f151c;color:var(--tx);-webkit-user-select:text;user-select:text;-webkit-appearance:none}
+.btn-main,.btn-ghost,.btn-close,.sheetbox button{min-height:48px;width:100%;border:0;border-radius:12px;font-size:16px;font-weight:700;margin-top:10px}
+.btn-main{background:var(--gold);color:#1a1405}
+.btn-main.sell{background:var(--dn);color:#fff}
+.btn-main:disabled{opacity:.4}
+.btn-ghost{background:none;border:1px solid var(--line);color:var(--mut);font-weight:600}
+.btn-close{background:#2a1518;color:#ff8a8a;font-weight:700}
+.pxrow{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.pxrow:last-child{border-bottom:0}
+#sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center;padding:0}
+#sheet[hidden]{display:none}
+.sheetbox{background:var(--card);width:100%;border-radius:16px 16px 0 0;padding:18px 16px calc(var(--sb) + 18px);border:1px solid var(--line)}
+.sheetbox p{margin:0 0 12px;line-height:1.5}
+.sheetbox button.ghost{background:none;border:1px solid var(--line);color:var(--mut);font-weight:600;margin-top:8px}
+.sheetbox #sheet-ok{background:var(--gold);color:#1a1405}

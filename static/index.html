@@ -25,8 +25,9 @@
   <nav id="tabs">
     <button data-t="home" class="on"><i>◉</i><span>首页</span></button>
     <button data-t="sig"><i>⇅</i><span>信号</span></button>
-    <button data-t="rank"><i>★</i><span>策略榜</span></button>
-    <button data-t="feed"><i>◎</i><span>大户喊单</span></button>
+    <button data-t="rank"><i>★</i><span>策略</span></button>
+    <button data-t="feed"><i>◎</i><span>大户</span></button>
+    <button data-t="trade"><i>⇄</i><span>交易</span></button>
     <button data-t="me"><i>●</i><span>我的</span></button>
   </nav>
 </div>
@@ -41,6 +42,14 @@
     <p class="mut small">【纸面模拟，不是真实交易】<br>不下单、不托管资金、不索要密钥。</p>
   </div>
 </div>
+<div id="sheet" hidden>
+  <div class="sheetbox">
+    <p id="sheet-text"></p>
+    <button type="button" id="sheet-ok">确认</button>
+    <button type="button" id="sheet-cancel" class="ghost">取消</button>
+  </div>
+</div>
+<script src="/static/sim.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
