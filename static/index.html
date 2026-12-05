@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>韩国量化大叔</title>
+<meta name="theme-color" content="#0b0f14">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="韩国量化">
+<meta name="format-detection" content="telephone=no">
+<meta name="robots" content="noindex,nofollow">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app">
+  <header id="top"><div class="ttl" id="ttl">首页总览</div><div class="sub" id="asof"></div></header>
+  <div class="banner">【纸面模拟，不是真实交易】</div>
+  <main id="view"></main>
+  <nav id="tabs">
+    <button data-t="home" class="on"><i>◉</i><span>首页</span></button>
+    <button data-t="sig"><i>⇅</i><span>信号</span></button>
+    <button data-t="rank"><i>★</i><span>策略榜</span></button>
+    <button data-t="feed"><i>◎</i><span>大户喊单</span></button>
+    <button data-t="me"><i>●</i><span>我的</span></button>
+  </nav>
+</div>
+<div id="lock" hidden>
+  <div class="lockbox">
+    <img src="/static/icons/icon-192.png" width="84" height="84" alt="">
+    <h1>韩国量化大叔</h1>
+    <p class="mut">测试版 · 输入 7 天试用码进入</p>
+    <input id="code" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="QPT-XXXX-XXXX-XXXX">
+    <button id="go">进入</button>
+    <p id="err" class="neg"></p>
+    <p class="mut small">【纸面模拟，不是真实交易】<br>不下单、不托管资金、不索要密钥。</p>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
