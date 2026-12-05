@@ -4,8 +4,8 @@
 QP_CODE_EXPIRES（试用码整体失效日期 YYYY-MM-DD，可选，只约束试用码）、QP_DATA_KEY（解密 data/snapshot.enc 的密钥）、
 QP_OWNER_ACCESS_CODE 或 QP_OWNER_CODE_SHA256（主人码，长期有效，不限设备；比较时忽略大小写、空格和横杠）。
 不要把主人码写入日志或响应。没有 QP_ADMIN_TOKEN，也没有 /admin。
-公开行情代理 /api/m/tickers 只拉 OKX/Binance 公开 ticker，不带任何密钥。"""
-import base64, hashlib, hmac, json, os, secrets, time, urllib.error, urllib.request
+公开行情代理 /api/m/{tickers,candles,book,trades,meta} 只拉 OKX/Binance 公开接口，不带任何密钥。"""
+import base64, hashlib, hmac, json, os, secrets, time, urllib.error, urllib.parse, urllib.request
 from collections import defaultdict, deque
 from flask import Flask, request, jsonify, send_from_directory, abort, make_response
 
@@ -15,6 +15,7 @@ SNAP_ENC = os.path.join(HERE, "data", "snapshot.enc")  # 部署用：Fernet 加�
 TRIAL_SECONDS = 7 * 86400
 OWNER_SECONDS = 10 * 365 * 86400  # 主人码：长期有效（10 年），不是 7 天试用
 LABEL = "【纸面模拟，不是真实交易】"
+LABEL_V = "【虚拟模拟，不是真实交易】"
 
 
 def _sha256_hex(s):
@@ -45,10 +46,13 @@ def matches_owner(code):
 
 
 
-# 公开行情（无密钥）。仅 ticker，绝不请求下单/账户接口。
-TICKER_ASSETS = (("BTC", "BTC-USDT", "BTCUSDT"), ("ETH", "ETH-USDT", "ETHUSDT"),
-                 ("SOL", "SOL-USDT", "SOLUSDT"), ("BNB", "BNB-USDT", "BNBUSDT"),
-                 ("XRP", "XRP-USDT", "XRPUSDT"), ("DOGE", "DOGE-USDT", "DOGEUSDT"))
+# 公开行情（无密钥）。只请求公开的行情/深度/成交/K线/资金费率/合约参数，绝不请求下单或账户接口。
+ASSET_LIST = ("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE")
+TICKER_ASSETS = tuple((x, x + "-USDT", x + "USDT") for x in ASSET_LIST)
+# OKX 拿不到时的保底最大杠杆（仅手动虚拟盘；S07 策略的 5x 上限不变）
+FALLBACK_MAX_LEV = {"BTC": 100, "ETH": 100, "SOL": 50, "BNB": 50, "XRP": 50, "DOGE": 50}
+BARS = {"1m": ("1m", "1m"), "5m": ("5m", "5m"), "15m": ("15m", "15m"), "30m": ("30m", "30m"),
+        "1h": ("1H", "1h"), "4h": ("4H", "4h"), "1d": ("1D", "1d")}
 _UA = "Mozilla/5.0 (compatible; qp-mobile-test/1.0; paper-sim)"
 
 
@@ -58,66 +62,188 @@ def _http_json(url, timeout=6):
         return json.loads(r.read().decode())
 
 
-def _pack(asset, last, bid, ask, ts):
-    last = float(last or 0) or None
-    bid = float(bid or 0) or last
-    ask = float(ask or 0) or last
+def _f(x):
+    try:
+        v = float(x)
+        return v if v == v else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _pack(last, bid, ask, ts, open24=None, high24=None, low24=None, vol24=None, volq24=None):
+    last, bid, ask = _f(last) or None, _f(bid) or None, _f(ask) or None
     if not last and bid and ask:
         last = (bid + ask) / 2
     if not last:
         return None
-    return {"last": last, "bid": bid, "ask": ask, "ts": ts}
+    return {"last": last, "bid": bid or last, "ask": ask or last, "ts": ts,
+            "open24h": _f(open24) or None, "high24h": _f(high24) or None, "low24h": _f(low24) or None,
+            "vol24h": _f(vol24) or None, "volq24h": _f(volq24) or None}
 
 
-def fetch_okx_public():
-    data = _http_json("https://www.okx.com/api/v5/market/tickers?instType=SPOT")
-    rows = {x["instId"]: x for x in (data.get("data") or [])}
-    out = {}
-    for name, inst, _ in TICKER_ASSETS:
-        x = rows.get(inst)
-        if not x:
-            continue
-        packed = _pack(name, x.get("last"), x.get("bidPx"), x.get("askPx"), x.get("ts"))
-        if packed:
-            out[name] = packed
-    return out if len(out) == len(TICKER_ASSETS) else (out or None)
+class PublicMarket:
+    """OKX 公开接口为主，币安公开接口兜底。所有方法只读、无密钥。"""
+
+    def tickers(self):
+        try:
+            data = _http_json("https://www.okx.com/api/v5/market/tickers?instType=SPOT")
+            rows = {x["instId"]: x for x in (data.get("data") or [])}
+            out = {}
+            for name, inst, _ in TICKER_ASSETS:
+                x = rows.get(inst)
+                if x:
+                    pk = _pack(x.get("last"), x.get("bidPx"), x.get("askPx"), x.get("ts"), x.get("open24h"),
+                               x.get("high24h"), x.get("low24h"), x.get("vol24h"), x.get("volCcy24h"))
+                    if pk:
+                        out[name] = pk
+            if len(out) == len(TICKER_ASSETS):
+                return {"source": "okx-public", "prices": out}
+        except Exception:
+            pass
+        try:
+            syms = json.dumps([t[2] for t in TICKER_ASSETS], separators=(",", ":"))
+            data = _http_json("https://api.binance.com/api/v3/ticker/24hr?symbols=" + urllib.parse.quote(syms))
+            rows = {x["symbol"]: x for x in data}
+            out = {}
+            for name, _, sym in TICKER_ASSETS:
+                x = rows.get(sym)
+                if x:
+                    pk = _pack(x.get("lastPrice"), x.get("bidPrice"), x.get("askPrice"), None, x.get("openPrice"),
+                               x.get("highPrice"), x.get("lowPrice"), x.get("volume"), x.get("quoteVolume"))
+                    if pk:
+                        out[name] = pk
+            if out:
+                return {"source": "binance-public", "prices": out}
+        except Exception:
+            pass
+        return None
+
+    def candles(self, asset, bar, limit=200):
+        okx_bar, bn_bar = BARS[bar]
+        try:
+            d = _http_json(f"https://www.okx.com/api/v5/market/candles?instId={asset}-USDT&bar={okx_bar}&limit={limit}")
+            rows = [[int(x[0]), _f(x[1]), _f(x[2]), _f(x[3]), _f(x[4]), _f(x[5])] for x in (d.get("data") or [])]
+            if rows:
+                rows.sort(key=lambda r: r[0])
+                return {"source": "okx-public", "candles": rows}
+        except Exception:
+            pass
+        try:
+            d = _http_json(f"https://api.binance.com/api/v3/klines?symbol={asset}USDT&interval={bn_bar}&limit={limit}")
+            rows = [[int(x[0]), _f(x[1]), _f(x[2]), _f(x[3]), _f(x[4]), _f(x[5])] for x in d]
+            if rows:
+                return {"source": "binance-public", "candles": rows}
+        except Exception:
+            pass
+        return None
+
+    def book(self, asset, size=50):
+        try:
+            d = _http_json(f"https://www.okx.com/api/v5/market/books?instId={asset}-USDT&sz={size}")
+            x = (d.get("data") or [None])[0]
+            if x:
+                return {"source": "okx-public", "asks": [[_f(r[0]), _f(r[1])] for r in x["asks"]],
+                        "bids": [[_f(r[0]), _f(r[1])] for r in x["bids"]]}
+        except Exception:
+            pass
+        try:
+            d = _http_json(f"https://api.binance.com/api/v3/depth?symbol={asset}USDT&limit={size}")
+            return {"source": "binance-public", "asks": [[_f(r[0]), _f(r[1])] for r in d["asks"]],
+                    "bids": [[_f(r[0]), _f(r[1])] for r in d["bids"]]}
+        except Exception:
+            return None
+
+    def trades(self, asset, limit=30):
+        try:
+            d = _http_json(f"https://www.okx.com/api/v5/market/trades?instId={asset}-USDT&limit={limit}")
+            rows = [{"ts": int(x["ts"]), "px": _f(x["px"]), "sz": _f(x["sz"]), "side": x.get("side")} for x in (d.get("data") or [])]
+            if rows:
+                return {"source": "okx-public", "trades": rows}
+        except Exception:
+            pass
+        try:
+            d = _http_json(f"https://api.binance.com/api/v3/trades?symbol={asset}USDT&limit={limit}")
+            rows = [{"ts": int(x["time"]), "px": _f(x["price"]), "sz": _f(x["qty"]),
+                     "side": "sell" if x.get("isBuyerMaker") else "buy"} for x in reversed(d)]
+            return {"source": "binance-public", "trades": rows}
+        except Exception:
+            return None
+
+    def marks(self, insts):
+        """永续合约最新价（OKX 公开 ticker，与 S07 账本 harness.last_price 同源）。"""
+        d = _http_json("https://www.okx.com/api/v5/market/tickers?instType=SWAP")
+        out = {x["instId"]: {"last": _f(x["last"]), "ts": int(_f(x.get("ts")) or 0)} for x in (d.get("data") or []) if x["instId"] in insts}
+        return {"source": "okx-public", "marks": out} if out else None
+
+    def ratio(self):
+        """OKX 公开 rubik：全市场账户多空比 + 大户（top trader）持仓/账户多空比，近 12 小时。"""
+        out = {"source": "okx-public", "coins": {}}
+        base = "https://www.okx.com/api/v5/rubik/stat/contracts/"
+        for c in ("BTC", "ETH"):
+            inst = c + "-USDT-SWAP"
+            item = {}
+            for key, url in (("account", f"long-short-account-ratio?ccy={c}&period=1H"),
+                             ("top_pos", f"long-short-position-ratio-contract-top-trader?instId={inst}&period=1H"),
+                             ("top_acc", f"long-short-account-ratio-contract-top-trader?instId={inst}&period=1H")):
+                try:
+                    d = _http_json(base + url)
+                    rows = [[int(r[0]), _f(r[1])] for r in (d.get("data") or [])[:12]]
+                    rows.sort(key=lambda r: r[0])
+                    if rows:
+                        item[key] = rows
+                except Exception:
+                    pass
+            if item:
+                out["coins"][c] = item
+        return out if out["coins"] else None
+
+    def meta(self):
+        """资金费率（永续公开接口）+ 各品种永续合约最大杠杆（OKX instruments.lever）。拿不到的字段省略。"""
+        out = {"funding": {}, "levmax": {}, "lev_source": "fallback"}
+        for a in ASSET_LIST:
+            inst = a + "-USDT-SWAP"
+            try:
+                d = _http_json(f"https://www.okx.com/api/v5/public/funding-rate?instId={inst}")
+                x = (d.get("data") or [None])[0]
+                if x and x.get("fundingRate") not in (None, ""):
+                    out["funding"][a] = {"rate": _f(x["fundingRate"]), "next": int(_f(x.get("nextFundingTime")) or 0) or None}
+            except Exception:
+                pass
+            try:
+                d = _http_json(f"https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId={inst}")
+                x = (d.get("data") or [None])[0]
+                lv = int(_f(x.get("lever"))) if x else 0
+                if lv >= 1:
+                    out["levmax"][a] = lv
+            except Exception:
+                pass
+        if len(out["levmax"]) == len(ASSET_LIST):
+            out["lev_source"] = "okx-public"
+        for a in ASSET_LIST:
+            out["levmax"].setdefault(a, FALLBACK_MAX_LEV[a])
+        return out
 
 
-def fetch_binance_public():
-    data = _http_json("https://api.binance.com/api/v3/ticker/bookTicker")
-    rows = {x["symbol"]: x for x in data}
-    out = {}
-    for name, _, sym in TICKER_ASSETS:
-        x = rows.get(sym)
-        if not x:
-            continue
-        packed = _pack(name, None, x.get("bidPrice"), x.get("askPrice"), None)
-        if packed:
-            out[name] = packed
-    return out if len(out) == len(TICKER_ASSETS) else (out or None)
-
-
-def fetch_public_tickers():
-    try:
-        got = fetch_okx_public()
-        if got and len(got) == len(TICKER_ASSETS):
-            return {"source": "okx-public", "prices": got}
-    except Exception:
-        got = None
-    try:
-        got = fetch_binance_public()
-        if got:
-            return {"source": "binance-public", "prices": got}
-    except Exception:
-        pass
-    return None
-
-
-def create_app(fetch_tickers=None):
+def create_app(fetch_tickers=None, market=None):
     app = Flask(__name__, static_folder=None)
     hits = defaultdict(deque)
-    get_tickers = fetch_tickers or fetch_public_tickers
+    mk = market or PublicMarket()
+    get_tickers = fetch_tickers or mk.tickers
     ticker_cache = {"t": 0, "data": None}
+    mcache = {}
+
+    def cached(key, ttl, fn):
+        now = time.time(); hit = mcache.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1], False
+        try:
+            val = fn()
+        except Exception:
+            val = None
+        if val is None:
+            return (hit[1], True) if hit else (None, True)
+        mcache[key] = (now, val)
+        return val, False
 
 
     def limited(bucket, n, per=300):
@@ -154,17 +280,57 @@ def create_app(fetch_tickers=None):
         except ValueError:
             return None
 
-    def load_snapshot():
+    snap_cache = {"t": 0, "data": None, "fetching": False}
+    SNAP_URL = os.environ.get("QP_SNAPSHOT_URL", "https://raw.githubusercontent.com/helencos666-ctrl/qp-mobile-test/data/data/snapshot.enc")
+    SNAP_TTL = float(os.environ.get("QP_SNAPSHOT_TTL", "300"))
+
+    def _decrypt(raw):
+        key = os.environ.get("QP_DATA_KEY", "")
+        from cryptography.fernet import Fernet
+        return json.loads(Fernet(key.encode()).decrypt(raw))
+
+    def _bundled():
         key = os.environ.get("QP_DATA_KEY", "")
         try:
             if key and os.path.exists(SNAP_ENC):
-                from cryptography.fernet import Fernet
                 with open(SNAP_ENC, "rb") as f:
-                    return json.loads(Fernet(key.encode()).decrypt(f.read()))
+                    return _decrypt(f.read())
             with open(SNAP) as f:
                 return json.load(f)
         except Exception:
             return None
+
+    def _remote():
+        """运行时拉取数据分支上的加密快照（只是密文，不需要重新部署）。失败返回 None。"""
+        if not SNAP_URL or not os.environ.get("QP_DATA_KEY"):
+            return None
+        try:
+            req = urllib.request.Request(SNAP_URL + "?t=" + str(int(time.time() // 30)), headers={"User-Agent": _UA})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return _decrypt(r.read())
+        except Exception:
+            return None
+
+    def load_snapshot():
+        now = time.time()
+        if snap_cache["data"] is not None and now - snap_cache["t"] < SNAP_TTL:
+            return dict(snap_cache["data"])
+        remote, bundled = _remote(), None
+        best = remote
+        if best is None:
+            bundled = _bundled()
+            # 远端暂时拿不到：沿用上次缓存的远端数据，其次才是随部署打包的版本
+            best = snap_cache["data"] or bundled
+            src = snap_cache.get("src", "bundled") if snap_cache["data"] else "bundled"
+        else:
+            src = "remote"
+            b = _bundled()
+            if b and str(b.get("as_of", "")) > str(best.get("as_of", "")):
+                best, src = b, "bundled"
+        if best is None:
+            return None
+        snap_cache.update(t=now, data=best, src=src)
+        return dict(best, _src=src)
 
     def authed():
         h = request.headers.get("Authorization", "")
@@ -266,6 +432,8 @@ def create_app(fetch_tickers=None):
         d = load_snapshot()
         if d is None:
             return jsonify(error="no_snapshot"), 503
+        d["snapshot_source"] = d.pop("_src", "bundled")
+        d["server_time"] = int(time.time())
         kind = t.get("plan") or "trial"
         if kind == "owner":
             d["license"] = {"plan": "长期访问", "kind": "owner", "issued_at": t["iat"], "expires_at": t["exp"],
@@ -276,13 +444,23 @@ def create_app(fetch_tickers=None):
         return jsonify(d)
 
 
+    def _all_insts():
+        s = load_snapshot() or {}
+        ins = {q.get("inst") for sl in (s.get("home") or {}).get("sleeves", []) for q in sl.get("pos", []) if q.get("inst")}
+        return ins | {a + "-USDT-SWAP" for a in ASSET_LIST}
+
+    def need_auth(bucket="mk", n=900):
+        if not authed():
+            return jsonify(error="unauthorized"), 401
+        if limited(bucket, n, 60):
+            return jsonify(error="rate_limited"), 429
+        return None
+
     @app.route("/api/m/tickers")
     def tickers():
-        t = authed()
-        if not t:
-            return jsonify(error="unauthorized"), 401
-        if limited("tick", 240, 60):
-            return jsonify(error="rate_limited"), 429
+        bad = need_auth("tick", 600)
+        if bad:
+            return bad
         now = time.time()
         if ticker_cache["data"] and now - ticker_cache["t"] < 2:
             body = ticker_cache["data"]
@@ -290,16 +468,92 @@ def create_app(fetch_tickers=None):
             got = get_tickers()
             if not got or not got.get("prices"):
                 if ticker_cache["data"]:
-                    body = dict(ticker_cache["data"])
-                    body["stale"] = True
+                    body = dict(ticker_cache["data"]); body["stale"] = True
                 else:
-                    return jsonify(error="no_price", label="【虚拟模拟，不是真实交易】"), 503
+                    return jsonify(error="no_price", label=LABEL_V), 503
             else:
-                body = {"label": "【虚拟模拟，不是真实交易】", "source": got.get("source") or "public",
-                        "as_of": int(now), "prices": got["prices"], "stale": False}
-                ticker_cache["t"] = now
-                ticker_cache["data"] = body
+                body = {"label": LABEL_V, "source": got.get("source") or "public", "as_of": int(now),
+                        "prices": got["prices"], "stale": False}
+                ticker_cache["t"] = now; ticker_cache["data"] = body
         return jsonify(body)
+
+    def _asset():
+        a = (request.args.get("asset") or "BTC").upper()
+        return a if a in ASSET_LIST else None
+
+    @app.route("/api/m/candles")
+    def candles():
+        bad = need_auth()
+        if bad:
+            return bad
+        a, bar = _asset(), request.args.get("bar", "15m")
+        if not a or bar not in BARS:
+            return jsonify(error="bad_param"), 400
+        val, stale = cached(("c", a, bar), 3, lambda: mk.candles(a, bar))
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, asset=a, bar=bar, stale=stale, label=LABEL_V))
+
+    @app.route("/api/m/book")
+    def book():
+        bad = need_auth()
+        if bad:
+            return bad
+        a = _asset()
+        if not a:
+            return jsonify(error="bad_param"), 400
+        val, stale = cached(("b", a), 1.5, lambda: mk.book(a))
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, asset=a, stale=stale, label=LABEL_V))
+
+    @app.route("/api/m/trades")
+    def trades():
+        bad = need_auth()
+        if bad:
+            return bad
+        a = _asset()
+        if not a:
+            return jsonify(error="bad_param"), 400
+        val, stale = cached(("t", a), 2, lambda: mk.trades(a))
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, asset=a, stale=stale, label=LABEL_V))
+
+    @app.route("/api/m/marks")
+    def marks():
+        bad = need_auth("marks", 600)
+        if bad:
+            return bad
+        import re as _re
+        insts = [i for i in (request.args.get("insts") or "").split(",") if _re.fullmatch(r"[A-Z0-9]{2,12}-USDT-SWAP", i)][:40]
+        if not insts:
+            return jsonify(error="bad_param"), 400
+        val, stale = cached(("marks",), 2, lambda: mk.marks(set(_all_insts())))
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        sel = {i: v for i, v in val["marks"].items() if i in insts}
+        return jsonify({"source": val["source"], "marks": sel, "stale": stale, "as_of": int(time.time()), "label": LABEL_V})
+
+    @app.route("/api/m/ratio")
+    def ratio():
+        bad = need_auth("ratio", 300)
+        if bad:
+            return bad
+        val, stale = cached(("ratio",), 120, mk.ratio)
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, stale=stale, as_of=int(time.time()), label="公开数据，未经核实，纸面观察"))
+
+    @app.route("/api/m/meta")
+    def meta():
+        bad = need_auth("meta", 300)
+        if bad:
+            return bad
+        val, stale = cached(("meta",), 120, mk.meta)
+        if not val:
+            val = {"funding": {}, "levmax": dict(FALLBACK_MAX_LEV), "lev_source": "fallback"}
+        return jsonify(dict(val, stale=stale, label=LABEL_V))
 
     @app.route("/admin")
     @app.route("/admin/<path:p>")
