@@ -53,37 +53,47 @@ const PAL={binance:"#f3ba2f",okx:"#e8e8ea",bybit:"#f7a600",bitget:"#1fb6c1",gate
 const FNG_SEG=[["#e5484d",0,25],["#f08a3c",25,45],["#f2c94c",45,55],["#9ccc4a",55,75],["#27d17f",75,100]];
 function arcPath(cx,cy,r,a0,a1){ const p=a=>[cx+r*Math.cos(a*Math.PI/180),cy+r*Math.sin(a*Math.PI/180)]; const [x0,y0]=p(a0),[x1,y1]=p(a1); return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`; }
 function fngGauge(){
- const f=senti&&senti.fng; if(!f)return `<div class="card fng"><div class="fng-big mut">恐慌贪婪指数</div><div class="mut small">${senti?"暂无数据":"加载中…"}</div></div>`;
+ const f=senti&&senti.fng;
+ if(!f)return `<div class="card fng"><div class="fng-t">恐慌 / 贪婪指数</div><div class="mut small">${senti?"暂无数据":"加载中…"}</div></div>`;
  const v=Math.max(0,Math.min(100,f.value)), ang=180+v*1.8, col=(FNG_SEG.find(s=>v<=s[2])||FNG_SEG[4])[0];
  const L={"Extreme Fear":"极度恐慌","Fear":"恐慌","Neutral":"中性","Greed":"贪婪","Extreme Greed":"极度贪婪"}[f.label]||f.label;
- const nx=150+98*Math.cos(ang*Math.PI/180), ny=150+98*Math.sin(ang*Math.PI/180);
- const segs=FNG_SEG.map(s=>`<path d="${arcPath(150,150,118,180+s[1]*1.8+(s[1]?1:0),180+s[2]*1.8-1)}" stroke="${s[0]}" stroke-width="30" fill="none"/>`).join("");
+ const nx=150+86*Math.cos(ang*Math.PI/180), ny=148+86*Math.sin(ang*Math.PI/180);
+ const segs=FNG_SEG.map(s=>`<path d="${arcPath(150,148,108,180+s[1]*1.8+(s[1]?1.2:0),180+s[2]*1.8-1.2)}" stroke="${s[0]}" stroke-width="26" fill="none"/>`).join("");
  return `<div class="card fng"><div class="fng-t">恐慌 / 贪婪指数</div>
- <svg viewBox="0 0 300 168" class="fng-svg" aria-label="恐慌贪婪 ${v}">${segs}
-  <line x1="150" y1="150" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="#fff" stroke-width="5" stroke-linecap="round"/><circle cx="150" cy="150" r="9" fill="#fff"/>
-  <text x="22" y="166" class="fng-e" fill="#e5484d">0 恐慌</text><text x="278" y="166" text-anchor="end" class="fng-e" fill="#27d17f">贪婪 100</text></svg>
- <div class="fng-num" style="color:${col}">${v}</div><div class="fng-lab" style="color:${col}">${esc(L)}</div>
- <div class="mut small" style="margin-top:4px">昨日 ${f.prev==null?"--":f.prev} · 来源 alternative.me · 仅供参考</div></div>`; }
+ <div class="fng-g"><svg viewBox="0 0 300 168" class="fng-svg" aria-label="恐慌贪婪 ${v}">${segs}
+  <line x1="150" y1="148" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="#fff" stroke-width="4" stroke-linecap="round"/><circle cx="150" cy="148" r="6.5" fill="#fff"/>
+  <text x="28" y="164" class="fng-e" fill="#e5484d">0</text><text x="272" y="164" text-anchor="end" class="fng-e" fill="#27d17f">100</text></svg>
+ <div class="fng-mid"><div class="fng-num" style="color:${col}">${v}</div></div></div>
+ <div class="fng-lab" style="color:${col}">${esc(L)}</div>
+ <div class="fng-src mut">昨日 ${f.prev==null?"--":f.prev} · 仅供参考 · alternative.me</div></div>`; }
 /* 圆环：frac 0~1；split=[a,b] 两段（多/空）；中心大字 */
 function ring(o){ const R=34,C=2*Math.PI*R; let arcs="";
  if(o.split){ const [a,b]=o.split, t=(a+b)||1, la=a/t*C, lb=b/t*C; arcs=`<circle cx="50" cy="50" r="${R}" class="rg-bg"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:var(--up);stroke-dasharray:${la.toFixed(1)} ${(C-la).toFixed(1)}"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:var(--dn);stroke-dasharray:${lb.toFixed(1)} ${(C-lb).toFixed(1)};stroke-dashoffset:${(-la).toFixed(1)}"/>`; }
  else { const fr=Math.max(0,Math.min(1,o.frac||0)); arcs=`<circle cx="50" cy="50" r="${R}" class="rg-bg"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:${o.color||"var(--gold)"};stroke-dasharray:${(fr*C).toFixed(1)} ${C.toFixed(1)}"/>`; }
  return `<div class="rg"><svg viewBox="0 0 100 100"><g transform="rotate(-90 50 50)">${arcs}</g><text x="50" y="${o.sub?48:54}" class="rg-n" style="fill:${o.numColor||"#fff"}">${esc(o.num)}</text>${o.sub?`<text x="50" y="64" class="rg-s">${esc(o.sub)}</text>`:""}</svg><div class="rg-l">${esc(o.label)}</div><div class="rg-d">${esc(o.note||"")}</div></div>`; }
-function donut(M){ const R=70,C=2*Math.PI*R, ex=(multi&&multi.exchanges)||[]; let off=0, segs="";
+function donut(M){ const R=68,C=2*Math.PI*R, ex=(multi&&multi.exchanges)||[]; let off=0, segs="";
  const rows=ex.map(e=>({e,v:M.exchanges[e.id]})).filter(x=>x.v);
- rows.forEach(x=>{ const len=x.v.oi_usd/M.total_usd*C; segs+=`<circle cx="100" cy="100" r="${R}" fill="none" stroke="${PAL[x.e.id]||"#888"}" stroke-width="30" stroke-dasharray="${Math.max(0,len-1.2).toFixed(1)} ${(C-Math.max(0,len-1.2)).toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`; off+=len; });
+ rows.forEach(x=>{ const len=x.v.oi_usd/M.total_usd*C; segs+=`<circle cx="100" cy="100" r="${R}" fill="none" stroke="${PAL[x.e.id]||"#888"}" stroke-width="26" stroke-dasharray="${Math.max(0,len-1.2).toFixed(1)} ${(C-Math.max(0,len-1.2)).toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}"/>`; off+=len; });
  const chg=M.chg_all; const u=x=>x>=1e9?"$"+n(x/1e9,2)+"B":"$"+n(x/1e6,0)+"M";
- return `<svg viewBox="0 0 200 200" class="donut"><g transform="rotate(-90 100 100)">${segs}</g><text x="100" y="94" class="dn-n">${u(M.total_usd)}</text><text x="100" y="116" class="dn-s">${oiCoin} 永续 OI 合计</text><text x="100" y="134" class="dn-c" style="fill:${chg==null?"#8896a5":chg>=0?"var(--up)":"var(--dn)"}">${chg==null?"24h --":"24h "+(chg>0?"+":"")+n(chg,1)+"%"}</text></svg>`; }
+ return `<svg viewBox="0 0 200 200" class="donut" aria-label="${oiCoin} 永续 OI ${u(M.total_usd)}"><g transform="rotate(-90 100 100)">${segs}</g><text x="100" y="98" class="dn-n">${u(M.total_usd)}</text><text x="100" y="120" class="dn-c" style="fill:${chg==null?"#8896a5":chg>=0?"var(--up)":"var(--dn)"}">${chg==null?"24h --":"24h "+(chg>0?"+":"")+n(chg,1)+"%"}</text></svg>`; }
+function oiHero(M){
+ const tog=`<span class="oi-tog">${["BTC","ETH"].map(c=>`<button type="button" data-oi="${c}" class="${oiCoin===c?"on":""}">${c}</button>`).join("")}</span>`;
+ if(!M) return `<div class="card oi-hero"><div class="oi-hd"><span class="t">${oiCoin} 永续 OI</span>${tog}</div><div class="mut small">${multi?"暂无数据":"加载中…"}</div></div>`;
+ return `<div class="card oi-hero"><div class="oi-hd"><span class="t">${oiCoin} 永续 OI</span>${tog}</div>${donut(M)}</div>`; }
+function oiList(M){
+ const ex=(multi&&multi.exchanges)||[];
+ const u=x=>x>=1e9?"$"+n(x/1e9,2)+"B":x>=1e6?"$"+n(x/1e6,0)+"M":"$"+n(x/1e3,0)+"K";
+ if(!M) return `<div class="card mut">${multi?"暂无数据":"加载中…"}</div>`;
+ const rows=ex.map(e=>{const v=M.exchanges[e.id]; return v?`<div class="oi-r"><i style="background:${PAL[e.id]}"></i><span class="nm">${esc(e.name)}</span><span class="vl">${u(v.oi_usd)}</span><span class="sh">${n(v.oi_usd/M.total_usd*100,1)}%</span><span class="ch ${v.chg==null?"mut":cls(v.chg)}">${v.chg==null?"—":(v.chg>0?"+":"")+n(v.chg,1)+"%"}</span></div>`:`<div class="oi-r mut"><i style="background:#444"></i><span class="nm">${esc(e.name)}</span><span class="vl">—</span><span class="sh">—</span><span class="ch">—</span></div>`;}).join("");
+ return `<div class="card oi-card"><div class="oi-ct">多交易所持仓</div>
+  <div class="oi-h"><span></span><span class="nm">交易所</span><span class="vl">OI(USD)</span><span class="sh">占比</span><span class="ch">24h</span></div>
+  <div class="oi-list">${rows}</div>
+  <div class="mut small" style="margin-top:6px">${M.n_ok}/${M.n_all} 家取到数据（失败显示 —）。USDT 本位+币本位合计；24h 变化只含有历史接口的 ${M.chg_n} 家（Binance/OKX/Bybit），其余 —。Bybit 按单边计，避免重复计算。</div></div>`; }
 function sentiHtml(d){
  const M=multi&&multi.coins&&multi.coins[oiCoin], ex=(multi&&multi.exchanges)||[], W=((d.feed&&d.feed.wv&&d.feed.wv.agg)||{})[oiCoin]||{}, S=(senti&&senti.coins&&senti.coins[oiCoin])||{};
  const u=x=>x>=1e9?"$"+n(x/1e9,2)+"B":x>=1e6?"$"+n(x/1e6,0)+"M":"$"+n(x/1e3,0)+"K";
- let h=fngGauge();
- h+=`<div class="sec" style="margin:14px 0 8px;display:flex;justify-content:space-between;align-items:center"><span>多交易所持仓（合约 OI）</span><span class="chips2" style="margin:0">${["BTC","ETH"].map(c=>`<button type="button" data-oi="${c}" class="${oiCoin===c?"on":""}">${c}</button>`).join("")}</span></div>`;
- if(!M){ h+=`<div class="card mut">${multi?"暂无数据":"加载中…"}</div>`; }
- else{
-  h+=`<div class="card"><div class="oi-wrap">${donut(M)}<div class="oi-list">${ex.map(e=>{const v=M.exchanges[e.id]; return v?`<div class="oi-r"><i style="background:${PAL[e.id]}"></i><span class="nm">${esc(e.name)}</span><span class="vl">${u(v.oi_usd)}</span><span class="sh">${n(v.oi_usd/M.total_usd*100,1)}%</span><span class="ch ${v.chg==null?"mut":cls(v.chg)}">${v.chg==null?"—":(v.chg>0?"+":"")+n(v.chg,1)+"%"}</span></div>`:`<div class="oi-r mut"><i style="background:#444"></i><span class="nm">${esc(e.name)}</span><span class="vl">—</span><span class="sh">—</span><span class="ch">—</span></div>`;}).join("")}</div></div>
-  <div class="oi-h"><span></span><span class="nm">交易所</span><span class="vl">OI(USD)</span><span class="sh">占比</span><span class="ch">24h</span></div>
-  <div class="mut small" style="margin-top:6px">${M.n_ok}/${M.n_all} 家取到数据（失败显示 —）。USDT 本位+币本位合计；24h 变化只含有历史接口的 ${M.chg_n} 家（Binance/OKX/Bybit），其余 —。Bybit 按单边计，避免重复计算。</div></div>`;
+ let h=`<div class="hero-row">${fngGauge()}${oiHero(M)}</div>`+oiList(M);
+ if(M){
   // ring gauges
   const fr=M.funding_avg==null?null:M.funding_avg*100, chg=M.chg_all;
   const liqO=S.liq||{long_usd:0,short_usd:0}, lg=M.liq_gate||{long_usd:0,short_usd:0}, lL=liqO.long_usd+lg.long_usd, lS=liqO.short_usd+lg.short_usd;
