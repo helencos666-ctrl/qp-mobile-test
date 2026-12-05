@@ -311,3 +311,20 @@ button:active, .tr-sel:active, .tr-btn:active, #tabs button:active, .sh-opt:acti
 .chips2.slim button{min-height:30px;padding:0 10px;font-size:12px}
 .p-card a{color:#8ab4d8}
 @media(max-width:374px){.wv-row{grid-template-columns:1fr 1fr;gap:6px}.rchips{grid-template-columns:1fr 1fr 1fr}}
+
+/* ===== 交易终端（模拟盘，terminal.js） ===== */
+#tm .tm-top{display:flex;align-items:center;gap:8px;margin:4px 0 8px}#tm .tm-top b{font-size:20px;flex:1}
+.tm-lnk{background:none;border:0;color:var(--blue);font-size:14px;min-height:40px;padding:0 4px}
+.tm-btn{width:100%;min-height:46px;border:0;border-radius:12px;background:var(--gold);color:#1a1405;font-size:16px;font-weight:700}
+.tm-btn:disabled{opacity:.6}
+.tm-in{width:100%;margin:6px 0;padding:12px;border-radius:12px;border:1px solid var(--line);background:#0f151c;color:var(--tx);font-size:16px;-webkit-user-select:text;user-select:text}
+.tm-sm{min-height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:#0f151c;color:var(--tx);font-size:13px;font-weight:600}
+.tm-sm.ok{background:var(--gold);color:#1a1405;border-color:var(--gold)}
+.tm-plus{width:44px;height:44px;border-radius:50%;border:1px solid var(--gold);background:none;color:var(--gold);font-size:26px;line-height:1;font-weight:400}
+.tm-kill{width:100%;margin-top:10px;min-height:42px;border-radius:12px;border:1px solid #6a2a2a;background:none;color:var(--dn);font-size:14px;font-weight:600}
+.tm-kill.on{background:var(--dn);color:#fff}
+.tm-buy,.tm-sell{min-height:46px;border:0;border-radius:12px;color:#fff;font-size:15px;font-weight:700}
+.tm-buy{background:#2e8f55}.tm-sell{background:#c24060}
+.tm-lbl{display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0}
+.tm-lbl input{width:20px;height:20px}
+#tm .row[data-act]{cursor:pointer}

@@ -306,7 +306,8 @@ function me(d){const l=d.license,m=d.me,exp=new Date(l.expires_at*1000),owner=l.
  <div class="mut small" style="margin-top:6px">${esc(m.promo)}</div><div class="mut small">${esc(m.refund)}</div>
  <div class="card" style="background:#0f151c;margin:10px 0 0"><div class="small gold">${esc(m.pay)}</div></div></div>
  <div class="card"><h3>涨跌颜色</h3><div class="seg"><button type="button" data-ud="gu" class="${getUD()==="gu"?"on":""}">绿涨红跌</button><button type="button" data-ud="ru" class="${getUD()==="ru"?"on":""}">红涨绿跌</button></div><div class="mut small">默认与 OKX 一致：绿涨红跌。</div></div>
- <div class="card"><h3>说明</h3><div class="mut small" style="line-height:1.6">本 App 只提供纸面/模拟信号与本机虚拟盘，不是投资建议，不保证收益；不会向任何交易所下真实订单，不提现、不划转，也不会索要密钥或助记词。「交易」页的资金只存在这台手机上。数据快照时间：${esc(d.as_of)} KST。</div></div>
+ <div class="card"><h3>交易终端 <span class="tag warn">模拟盘</span></h3><div class="mut small" style="line-height:1.5;margin-bottom:8px">像 MT5：连接平台、选下单方式、搜索添加币种。只连模拟盘。</div><button type="button" data-term="1" style="width:100%;min-height:46px;border:0;border-radius:12px;background:var(--gold);color:#1a1405;font-size:16px;font-weight:700">打开交易终端</button></div>
+ <div class="card"><h3>说明</h3><div class="mut small" style="line-height:1.6">本 App 只提供纸面/模拟信号与本机虚拟盘，不是投资建议，不保证收益；不会向任何交易所的真实账户下单，不提现、不划转，也不会索要助记词；「交易终端」只接受模拟盘（Demo）API Key，带提现权限的 Key 会被拒绝。「交易」页的资金只存在这台手机上。数据快照时间：${esc(d.as_of)} KST。</div></div>
  <button id="out" style="width:100%;padding:13px;border-radius:12px;border:1px solid var(--line);background:none;color:var(--mut);font-size:15px">退出（清除本机令牌）</button>`;}
 
 
@@ -331,6 +332,7 @@ function render(){ $("#ttl").textContent=TITLES[tab];
  const f={home,sig,rank,feed,me}[tab]; view.innerHTML=f(snap); view.scrollTop=0;
  const o=$("#out"); if(o)o.onclick=()=>{localStorage.removeItem(KEY);localStorage.removeItem(CK);snap=null;showLock();};
  document.querySelectorAll("[data-ud]").forEach(b=>b.onclick=()=>{setUD(b.dataset.ud);render();});
+ document.querySelectorAll("[data-term]").forEach(b=>b.onclick=()=>{ $("#ttl").textContent="交易终端"; window.QPTerm.show(view,()=>render()); });
  if(tab==="feed"){bindFeed();pullRatio();pullCallers();}
 }
 
@@ -341,7 +343,7 @@ async function load(){
   if(r.status===401){localStorage.removeItem(KEY);showLock("试用已到期或令牌无效，请重新输入试用码");return;}
   if(!r.ok)throw new Error(r.status); const ns=await r.json(); const changed=!snap||ns.as_of!==snap.as_of; snap=ns; localStorage.setItem(CK,JSON.stringify(snap)); if(changed&&!marks.live)snapMarks(); if(!changed&&tab!=="trade"){ $("#asof").textContent=snapLabel(); $("#lock").hidden=true; return; } }
  catch(e){const c=localStorage.getItem(CK); if(c){snap=JSON.parse(c);snap._stale=true;snapMarks();}else{view.innerHTML=`<div class="card dn">网络不可用，且没有缓存数据。</div>`;return;}}
- $("#lock").hidden=true; render();}
+ $("#lock").hidden=true; if(!(window.QPTerm&&window.QPTerm.active()))render();}
 async function activate(){
  const code=$("#code").value; $("#err").textContent="";
  try{const r=await fetch("/api/activate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code,token:localStorage.getItem(KEY)||""})});
@@ -350,7 +352,7 @@ async function activate(){
   else $("#err").textContent={bad_code:"试用码不对",code_expired:"试用码已失效",rate_limited:"尝试太多次，请稍后再试",not_configured:"服务未配置"}[j.error]||"出错了";
  }catch(e){$("#err").textContent="网络不可用";}}
 $("#go").onclick=activate; $("#code").addEventListener("keydown",e=>{if(e.key==="Enter")activate();});
-document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render();});
+document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{if(window.QPTerm)window.QPTerm.stop();tab=b.dataset.t;render();});
 view.addEventListener("click",e=>{ const b=e.target.closest("[data-oi]"); if(!b)return; oiCoin=b.dataset.oi; try{localStorage.setItem("qp_oi_coin",oiCoin);}catch(x){} paintSenti(); });
 setInterval(()=>{ if(!document.hidden&&localStorage.getItem(KEY)&&snap&&tab!=="trade"){ const y=view.scrollTop; load().then(()=>{ if(tab!=="trade")view.scrollTop=y; }); } },60000);
 let lastTouch=0; document.addEventListener("pointerdown",()=>{lastTouch=Date.now();},{passive:true});

@@ -1,5 +1,5 @@
 """韩国量化大叔 · 手机版（测试实例）。只读数据快照 + 7 天试用码访问。
-【纸面模拟，不是真实交易】无下单/提现/划转代码，不读任何交易所密钥，策略逻辑不在本服务里。
+【纸面模拟，不是真实交易】本文件无下单/提现/划转代码，策略逻辑不在本服务里；模拟盘（Demo）交易终端在 brokers/ 包里，只接 OKX/Bitget 模拟环境，无提现/划转，密钥只从环境变量或加密保险箱读取。
 环境变量：QP_SECRET（令牌签名密钥，必填）、QP_CODE_SHA256（试用码的 sha256，必填）、
 QP_CODE_EXPIRES（试用码整体失效日期 YYYY-MM-DD，可选，只约束试用码）、QP_DATA_KEY（解密 data/snapshot.enc 的密钥）、
 QP_OWNER_ACCESS_CODE 或 QP_OWNER_CODE_SHA256（主人码，长期有效，不限设备；比较时忽略大小写、空格和横杠）。
@@ -529,7 +529,7 @@ class PublicMarket:
         return out
 
 
-def create_app(fetch_tickers=None, market=None, start_liq=None):
+def create_app(fetch_tickers=None, market=None, start_liq=None, terminal_transport=None):
     app = Flask(__name__, static_folder=None)
     hits = defaultdict(deque)
     mk = market or PublicMarket()
@@ -920,6 +920,13 @@ def create_app(fetch_tickers=None, market=None, start_liq=None):
         if not val:
             val = {"funding": {}, "levmax": dict(FALLBACK_MAX_LEV), "lev_source": "fallback"}
         return jsonify(dict(val, stale=stale, label=LABEL_V))
+
+    # 交易终端骨架（仅 OKX/Bitget 模拟盘；代码在 brokers/ 包里，这里只挂载）
+    from brokers.api import make_blueprint
+    from brokers.registry import Registry
+    from brokers.store import Store
+    _tstore = Store(os.environ.get("QP_STATE_FILE") or os.path.join(HERE, "data", "state", "terminal.json"))
+    app.register_blueprint(make_blueprint(authed, limited, _tstore, Registry(_tstore, transport=terminal_transport)))
 
     @app.route("/admin")
     @app.route("/admin/<path:p>")

@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 data/snapshot.json
 data/liq_buckets.json
+data/state/
