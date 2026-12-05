@@ -1,5 +1,5 @@
 /* 虚拟盘引擎 v2（纯计算，无密钥、不下真实单）。【虚拟模拟，不是真实交易】
-   现货 + 永续合约（逐仓），市价/限价、止盈止损、强平；价格只来自公开行情。
+   现货 + 永续合约（逐仓/全仓），市价/限价、止盈止损、加/减保证金、强平；价格只来自公开行情。
    浏览器挂到 window.QPSim，Node 用 module.exports。 */
 (function (root) {
   "use strict";
@@ -12,7 +12,7 @@
   const STORE = "qp_sim_book_v1", PX_STORE = "qp_sim_prices_v1";
 
   const r = (x, n) => { const p = 10 ** (n == null ? 10 : n); return Math.round((Number(x) + Number.EPSILON) * p) / p; };
-  const blank = () => ({ label: LABEL, v: 2, cash: START_CASH, positions: [], orders: [], history: [], seq: 1, seen: 0 });
+  const blank = () => ({ label: LABEL, v: 3, cash: START_CASH, positions: [], orders: [], history: [], seq: 1, seen: 0, marginModes: {} });
   const askOf = p => Number((p && (p.ask || p.last)) || 0);
   const bidOf = p => Number((p && (p.bid || p.last)) || 0);
   function markPx(p) {
@@ -31,6 +31,74 @@
     return r(side === "long" ? entry * (1 + MAINT_RATE - 1 / lev) : entry * (1 - MAINT_RATE + 1 / lev), 8);
   }
   const liqMovePct = lev => r((1 / Number(lev) - MAINT_RATE) * 100, 2);
+  const ADJ_BUFFER = 0.1; // 减少保证金时保留维持保证金的 10% 缓冲
+  const isPerp = p => p && p.kind === "perp";
+  const isCross = p => isPerp(p) && p.mm === "cross";
+  const isIso = p => isPerp(p) && p.mm !== "cross";
+  const pairBusy = (book, asset) =>
+    (book.positions || []).some(p => isPerp(p) && p.asset === asset) ||
+    (book.orders || []).some(o => o.mode === "perp" && o.asset === asset);
+  function getMarginMode(book, asset) {
+    return ((book.marginModes || {})[asset] === "cross") ? "cross" : "isolated";
+  }
+  function setMarginMode(book, asset, mode) {
+    if (mode !== "cross" && mode !== "isolated") return { ok: false, error: "bad_mode" };
+    if (pairBusy(book, asset)) return { ok: false, error: "mode_locked" };
+    const b = clone(book);
+    b.marginModes = Object.assign({}, b.marginModes || {});
+    b.marginModes[asset] = mode;
+    return { ok: true, book: b };
+  }
+  const maintOf = pos => r(MAINT_RATE * Number(pos.qty) * Number(pos.entry), 8);
+  /* 逐仓强平：保证金 + 未实现盈亏 = 维持保证金（沿用入场名义金额 × MAINT_RATE） */
+  function isolatedLiqPrice(pos) {
+    const qty = Number(pos.qty);
+    if (!(qty > 0)) return null;
+    const delta = (maintOf(pos) - Number(pos.margin)) / qty;
+    const liq = pos.side === "long" ? Number(pos.entry) + delta : Number(pos.entry) - delta;
+    return liq > 0 ? r(liq, 8) : 0;
+  }
+  /* 全仓权益 = 可用现金 + 全部全仓保证金 + 其他全仓仓位浮动盈亏（不含本仓） */
+  function crossWallet(book, prices, excludeId) {
+    let e = Number(book.cash);
+    (book.positions || []).forEach(p => {
+      if (!isCross(p)) return;
+      e += Number(p.margin);
+      if (p.id !== excludeId) {
+        const mk = markPx((prices || {})[p.asset]) || p.entry;
+        e += upnl(p, mk);
+      }
+    });
+    return r(e, 8);
+  }
+  function crossMaint(book) {
+    return r((book.positions || []).filter(isCross).reduce((s, p) => s + maintOf(p), 0), 8);
+  }
+  function crossLiqPrice(book, pos, prices) {
+    const qty = Number(pos.qty);
+    if (!(qty > 0) || !isCross(pos)) return null;
+    const C = crossWallet(book, prices, pos.id), MM = crossMaint(book);
+    const dir = pos.side === "long" ? 1 : -1;
+    const mark = Number(pos.entry) + (MM - C) / (dir * qty);
+    return mark > 0 ? r(mark, 8) : 0;
+  }
+  function liqOf(book, pos, prices) {
+    if (!isPerp(pos)) return null;
+    return isCross(pos) ? crossLiqPrice(book, pos, prices) : isolatedLiqPrice(pos);
+  }
+  function absorbNegativeCash(b) {
+    if (!(b.cash < 0)) return;
+    let need = -b.cash;
+    const others = (b.positions || []).filter(isCross);
+    const total = others.reduce((s, p) => s + Number(p.margin), 0);
+    if (total <= 1e-12) { b.cash = 0; return; }
+    if (need >= total) { others.forEach(p => { p.margin = 0; }); b.cash = 0; return; }
+    others.forEach(p => {
+      const take = r(need * (p.margin / total), 8);
+      p.margin = r(Math.max(0, p.margin - take), 8);
+    });
+    b.cash = 0;
+  }
   function upnl(pos, mark) {
     mark = Number(mark);
     if (pos.kind === "spot") return r((mark - pos.entry) * pos.qty);
@@ -112,11 +180,21 @@
       if (side === "long" && ((tp && tp <= px) || (sl && sl >= px))) return { ok: false, error: "bad_tpsl" };
       if (side === "short" && ((tp && tp >= px) || (sl && sl <= px))) return { ok: false, error: "bad_tpsl" };
     }
-    const liq = liqPrice(px, side, lev), move = liqMovePct(lev);
+    const mm = (order.mm === "cross" || order.mm === "isolated") ? order.mm : getMarginMode(book, asset);
+    if (pairBusy(book, asset) && getMarginMode(book, asset) !== mm) return { ok: false, error: "mode_locked" };
+    const fake = { id: "__new", kind: "perp", mm, asset, side, qty: r(qty), entry: px, margin, leverage: lev };
+    let liq;
+    if (mm === "cross") {
+      const b = clone(book);
+      b.cash = r(book.cash - margin);
+      b.positions = (b.positions || []).concat([fake]);
+      liq = crossLiqPrice(b, fake, prices);
+    } else liq = isolatedLiqPrice(fake);
+    const move = (liq && px) ? r(Math.abs(liq / px - 1) * 100, 2) : liqMovePct(lev);
     const dir = side === "long" ? "下跌" : "上涨";
-    let warning = lev + "倍" + (side === "long" ? "做多" : "做空") + "：价格约" + dir + " " + move + "% 将触发模拟强平，预估强平价 " + liq;
+    let warning = (mm === "cross" ? "全仓" : "逐仓") + " " + lev + "倍" + (side === "long" ? "做多" : "做空") + "：价格约" + dir + " " + move + "% 将触发模拟强平，预估强平价 " + liq;
     if (lev > 20) warning = "⚠ 高杠杆 " + lev + "x：" + warning;
-    return Object.assign(base, { cost: margin, margin, reserve: need, cash_after: r(book.cash - need), liq, move_pct: move, warning, tp: tp || null, sl: sl || null });
+    return Object.assign(base, { cost: margin, margin, reserve: need, cash_after: r(book.cash - need), liq, move_pct: move, warning, tp: tp || null, sl: sl || null, mm });
   }
   /* 最多还能开/买多少（币数量），用于百分比按钮 */
   function maxQty(book, mode, side, asset, px, lev) {
@@ -143,10 +221,15 @@
       return fee;
     }
     const lev = o.leverage, margin = r(notional / lev, 8);
+    const mm = (o.mm === "cross" || o.mm === "isolated") ? o.mm : getMarginMode(b, o.asset);
     b.cash = r(b.cash - margin - fee);
-    b.positions.push({ id: "P" + b.seq, kind: "perp", asset: o.asset, side: o.side, qty: r(o.qty, 12), entry: px, leverage: lev, margin,
-      liq: liqPrice(px, o.side, lev), tp: o.tp || null, sl: o.sl || null, opened: now });
-    hist(b, { t: now, action: label || (o.side === "long" ? "开多" : "开空"), asset: o.asset, side: o.side, qty: o.qty, px, fee, pnl: null, lev });
+    const pos = { id: "P" + b.seq, kind: "perp", mm, asset: o.asset, side: o.side, qty: r(o.qty, 12), entry: px, leverage: lev, margin,
+      tp: o.tp || null, sl: o.sl || null, opened: now };
+    b.positions.push(pos);
+    pos.liq = liqOf(b, pos, null) || isolatedLiqPrice(pos);
+    b.marginModes = Object.assign({}, b.marginModes || {});
+    b.marginModes[o.asset] = mm;
+    hist(b, { t: now, action: label || (o.side === "long" ? "开多" : "开空"), asset: o.asset, side: o.side, qty: o.qty, px, fee, pnl: null, lev, mm });
     return fee;
   }
 
@@ -154,11 +237,11 @@
     const prev = preview(book, order, prices, levMap);
     if (!prev.ok) return prev;
     const b = clone(book);
-    const o = { mode: prev.mode, side: prev.side, asset: prev.asset, qty: prev.qty, leverage: prev.leverage, tp: prev.tp, sl: prev.sl };
+    const o = { mode: prev.mode, side: prev.side, asset: prev.asset, qty: prev.qty, leverage: prev.leverage, tp: prev.tp, sl: prev.sl, mm: prev.mm };
     if (prev.rests) {
       // 限价挂单：先冻结资金（现货卖出冻结持仓数量），成交时按 maker 费率结算并退差额
       const rec = { id: "O" + b.seq, mode: o.mode, side: o.side, type: "limit", asset: o.asset, qty: o.qty, price: prev.px,
-        leverage: o.leverage, tp: o.tp, sl: o.sl, reserved: 0, created: now };
+        leverage: o.leverage, tp: o.tp, sl: o.sl, mm: o.mm, reserved: 0, created: now };
       b.seq += 1;
       if (!(o.mode === "spot" && o.side === "sell")) {
         rec.reserved = prev.reserve;
@@ -211,8 +294,14 @@
     } else {
       const m = r(pos.margin * frac, 8);
       pnl = forcePnl != null ? forcePnl : r((px - pos.entry) * qty * (pos.side === "long" ? 1 : -1));
-      b.cash = r(b.cash + Math.max(0, m + pnl) - fee);
-      pnl = forcePnl != null ? forcePnl : r(pnl - fee);
+      if (isCross(pos) && forcePnl == null) {
+        b.cash = r(b.cash + m + pnl - fee);
+        absorbNegativeCash(b);
+        pnl = r(pnl - fee);
+      } else {
+        b.cash = r(b.cash + Math.max(0, m + pnl) - fee);
+        pnl = forcePnl != null ? forcePnl : r(pnl - fee);
+      }
       pos.margin = r(pos.margin - m, 8);
     }
     pos.qty = r(pos.qty - qty, 12);
@@ -285,13 +374,26 @@
       else { if (pos.sl && ref >= pos.sl) hit = ["止损", pos.sl]; else if (pos.tp && ref <= pos.tp) hit = ["止盈", pos.tp]; }
       if (hit) { closeInternal(b, pos, pos.qty, hit[1], FEE_TAKER, now, hit[0], null); events.push({ type: hit[0], id: pos.id, asset: pos.asset }); }
     });
-    // 3) 强平：标记价穿过强平价，损失全部保证金
-    b.positions.slice().forEach(pos => {
-      if (pos.kind !== "perp") return;
-      const mk = markPx((prices || {})[pos.asset]); if (!(mk > 0)) return;
-      const hit = pos.side === "long" ? mk <= pos.liq : mk >= pos.liq;
-      if (hit) { closeInternal(b, pos, pos.qty, pos.liq, 0, now, "强平", -pos.margin); events.push({ type: "强平", id: pos.id, asset: pos.asset }); }
-    });
+    // 3) 强平：标记价穿过（动态）强平价。逐仓亏光该仓保证金；全仓按该价实现盈亏，不足时从其他全仓保证金吸收。
+    let guard = 0;
+    while (guard++ < 24) {
+      let victim = null, how = null, worst = 0;
+      b.positions.forEach(pos => {
+        if (!isPerp(pos)) return;
+        const mk = markPx((prices || {})[pos.asset]); if (!(mk > 0)) return;
+        const liq = liqOf(b, pos, prices);
+        pos.liq = liq;
+        if (liq == null) return;
+        const hit = pos.side === "long" ? (liq <= 0 || mk <= liq) : (liq > 0 && mk >= liq);
+        if (!hit) return;
+        const dist = liq > 0 ? Math.abs(mk / liq - 1) : 99;
+        if (!victim || dist >= worst) { victim = pos; how = liq > 0 ? liq : mk; worst = dist; }
+      });
+      if (!victim) break;
+      if (isCross(victim)) closeInternal(b, victim, victim.qty, how, 0, now, "强平", null);
+      else closeInternal(b, victim, victim.qty, how, 0, now, "强平", -victim.margin);
+      events.push({ type: "强平", id: victim.id, asset: victim.asset });
+    }
     return { book: b, events };
   }
   /* 回放 K 线极值（重新打开 App 时补成交）。candles: [[ts,o,h,l,c],...] 升序；since: 毫秒 */
@@ -308,18 +410,66 @@
     });
     return { book: b, events };
   }
+  function maxReduce(pos, mark) {
+    const u = upnl(pos, mark);
+    const minM = Math.max(0, r(maintOf(pos) * (1 + ADJ_BUFFER) - u, 8));
+    return r(Math.max(0, Number(pos.margin) - minM), 8);
+  }
+  function previewAdjust(book, pid, delta, prices) {
+    const pos = (book.positions || []).find(p => p.id === pid);
+    if (!pos || !isPerp(pos)) return { ok: false, error: "not_found" };
+    if (isCross(pos)) return { ok: false, error: "cross_no_adjust" };
+    const mk = markPx((prices || {})[pos.asset]) || pos.entry;
+    if (!(mk > 0)) return { ok: false, error: "no_price" };
+    const maxAdd = r(Math.max(0, book.cash), 8);
+    const maxRed = maxReduce(pos, mk);
+    delta = r(Number(delta) || 0, 8);
+    const out = { ok: true, maxAdd, maxReduce: maxRed, margin: pos.margin, liq: isolatedLiqPrice(pos), cash: book.cash, mark: mk, maint: maintOf(pos) };
+    if (!(delta > 0) && !(delta < 0)) return Object.assign(out, { marginAfter: pos.margin, liqAfter: out.liq, cashAfter: book.cash, delta: 0 });
+    if (delta > 0 && delta > maxAdd + 1e-9) return { ok: false, error: "insufficient", need: delta, cash: book.cash, maxAdd, maxReduce: maxRed };
+    if (delta < 0 && -delta > maxRed + 1e-9) return { ok: false, error: "margin_floor", maxReduce: maxRed, maxAdd };
+    const marginAfter = r(pos.margin + delta, 8);
+    const liqAfter = isolatedLiqPrice(Object.assign({}, pos, { margin: marginAfter }));
+    if (delta < 0) {
+      const hit = pos.side === "long" ? mk <= liqAfter : (liqAfter > 0 && mk >= liqAfter);
+      if (hit) return { ok: false, error: "margin_floor", maxReduce: maxRed, maxAdd };
+    }
+    return Object.assign(out, { ok: true, marginAfter, liqAfter, cashAfter: r(book.cash - delta, 8), delta });
+  }
+  function adjustMargin(book, pid, delta, prices, now) {
+    const prev = previewAdjust(book, pid, delta, prices);
+    if (!prev.ok) return prev;
+    if (!(Math.abs(prev.delta) > 1e-12)) return { ok: false, error: "bad_amount", maxAdd: prev.maxAdd, maxReduce: prev.maxReduce };
+    const b = clone(book);
+    const pos = b.positions.find(p => p.id === pid);
+    pos.margin = prev.marginAfter;
+    pos.liq = prev.liqAfter;
+    b.cash = prev.cashAfter;
+    hist(b, { t: now, action: prev.delta > 0 ? "增加保证金" : "减少保证金", asset: pos.asset, side: pos.side, qty: Math.abs(prev.delta), px: prev.liqAfter, fee: 0, pnl: null, lev: pos.leverage, mm: "isolated" });
+    return Object.assign(prev, { ok: true, book: b });
+  }
   function resetBook(now) {
     const b = blank();
     hist(b, { t: now, action: "重置", asset: "", side: null, qty: 0, px: 0, fee: 0, pnl: null, lev: null });
     return b;
   }
-  /* 旧账本（v1：无 orders / v 字段）无损迁移 */
+  /* 旧账本无损迁移：已有仓位一律视为逐仓，不丢仓、不加杠杆。 */
   function migrate(b) {
     if (!b || typeof b.cash !== "number" || !Array.isArray(b.positions)) return blank();
     if (!Array.isArray(b.orders)) b.orders = [];
     if (!Array.isArray(b.history)) b.history = [];
-    b.positions.forEach(p => { if (p.tp === undefined) p.tp = null; if (p.sl === undefined) p.sl = null; });
-    b.v = 2; b.label = LABEL; if (!b.seq) b.seq = b.history.length + b.positions.length + 1; if (!b.seen) b.seen = 0;
+    if (!b.marginModes || typeof b.marginModes !== "object") b.marginModes = {};
+    b.positions.forEach(p => {
+      if (p.tp === undefined) p.tp = null;
+      if (p.sl === undefined) p.sl = null;
+      if (isPerp(p)) {
+        if (p.mm !== "cross") p.mm = "isolated";
+        if (!b.marginModes[p.asset]) b.marginModes[p.asset] = p.mm;
+        if (p.mm === "isolated") p.liq = isolatedLiqPrice(p);
+      }
+    });
+    b.orders.forEach(o => { if (o.mode === "perp" && o.mm !== "cross") o.mm = "isolated"; });
+    b.v = 3; b.label = LABEL; if (!b.seq) b.seq = b.history.length + b.positions.length + 1; if (!b.seen) b.seen = 0;
     return b;
   }
   function load() {
@@ -332,10 +482,11 @@
   function loadPrices() { try { const raw = root.localStorage && root.localStorage.getItem(PX_STORE); return raw ? JSON.parse(raw) : null; } catch (e) { return null; } }
   function savePrices(px) { try { if (root.localStorage) root.localStorage.setItem(PX_STORE, JSON.stringify(px)); } catch (e) {} }
 
-  const api = { FEE_TAKER, FEE_MAKER, START_CASH, MAINT_RATE, ASSETS, DEFAULT_MAX_LEV, HARD_MAX_LEV, LABEL, STORE,
-    blank, askOf, bidOf, markPx, maxLev, liqPrice, liqMovePct, upnl, roe, equity, marginUsed, heldSpot, availSell,
+  const api = { FEE_TAKER, FEE_MAKER, START_CASH, MAINT_RATE, ADJ_BUFFER, ASSETS, DEFAULT_MAX_LEV, HARD_MAX_LEV, LABEL, STORE,
+    blank, askOf, bidOf, markPx, maxLev, liqPrice, liqMovePct, isolatedLiqPrice, crossLiqPrice, liqOf, maintOf,
+    getMarginMode, setMarginMode, pairBusy, isCross, isIso, upnl, roe, equity, marginUsed, heldSpot, availSell,
     preview, maxQty, placeOrder, cancelOrder, cancelAll, closePosition, closeSide, setTpSl, onPrices, replayCandles,
-    resetBook, migrate, load, save, loadPrices, savePrices };
+    previewAdjust, adjustMargin, resetBook, migrate, load, save, loadPrices, savePrices };
   if (typeof module === "object" && module.exports) module.exports = api;
   root.QPSim = api;
 })(typeof window !== "undefined" ? window : (typeof global !== "undefined" ? global : this));

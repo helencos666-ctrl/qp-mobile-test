@@ -32,7 +32,7 @@ async function pullMarks(){
  try{ const r=await fetch("/api/m/marks?insts="+ins.join(","),{headers:{Authorization:"Bearer "+tok}}); if(!r.ok)return; const j=await r.json();
   Object.keys(j.marks||{}).forEach(k=>{ if(j.marks[k].last>0)marks.px[k]=j.marks[k].last; });
   const d=new Date(Date.now()+9*3600e3); marks.time=d.toISOString().slice(11,19); marks.live=!j.stale;
-  if(tab==="sig"||tab==="home"){ const y=view.scrollTop; const f=tab==="sig"?sig:home; view.innerHTML=f(snap); view.scrollTop=y; } }catch(e){}
+  if((tab==="sig"||tab==="home")&&Date.now()-lastTouch>400){ const y=view.scrollTop; const f=tab==="sig"?sig:home; view.innerHTML=f(snap); view.scrollTop=y; } }catch(e){}
 }
 function startMarks(){ stopMarks(); pullMarks(); marksTimer=setInterval(pullMarks,4000); }
 function stopMarks(){ if(marksTimer){clearInterval(marksTimer);marksTimer=null;} }
@@ -209,6 +209,7 @@ async function activate(){
 $("#go").onclick=activate; $("#code").addEventListener("keydown",e=>{if(e.key==="Enter")activate();});
 document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render();});
 setInterval(()=>{ if(!document.hidden&&localStorage.getItem(KEY)&&snap&&tab!=="trade"){ const y=view.scrollTop; load().then(()=>{ if(tab!=="trade")view.scrollTop=y; }); } },60000);
+let lastTouch=0; document.addEventListener("pointerdown",()=>{lastTouch=Date.now();},{passive:true});
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden)return;
   if(localStorage.getItem(KEY)&&tab!=="trade")load();

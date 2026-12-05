@@ -139,7 +139,7 @@ body.ru{--upbg:rgba(224,71,106,.18);--dnbg:rgba(47,191,113,.18)}
 .sh-chips button{min-width:56px;min-height:44px;border-radius:10px;border:1px solid #2a2a30;background:#1b1b20;color:#fff;font-size:15px;font-weight:700}
 .sh-chips button.on{background:var(--gold);color:#1a1405;border-color:var(--gold)}
 .sh-in{width:100%;min-height:48px;background:#1b1b20;border:1px solid #2a2a30;border-radius:10px;color:#fff;font-size:16px;padding:0 12px;margin:6px 0;-webkit-appearance:none;-webkit-user-select:text;user-select:text}
-#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--sb) + 76px);background:#26262c;color:#fff;padding:10px 16px;border-radius:12px;z-index:40;font-size:13px;max-width:86vw;text-align:center}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--sb) + 76px);background:#26262c;color:#fff;padding:10px 16px;border-radius:12px;z-index:25;font-size:13px;max-width:86vw;text-align:center}
 #toast[hidden]{display:none}
 
 /* 大户页 */
@@ -149,3 +149,36 @@ body.ru{--upbg:rgba(224,71,106,.18);--dnbg:rgba(47,191,113,.18)}
 .chips2{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
 .chips2 button{background:#1b232c;border:1px solid #2a3643;color:#cfd8e1;border-radius:18px;padding:0 14px;min-height:40px;font:inherit;font-size:14px}
 .chips2 button.on{background:#2b3f55;border-color:#4b7bb0;color:#fff}
+
+/* 触控：去掉 300ms 延迟、即时按压反馈；页面不缩放，K 线自己处理手势 */
+button, a, .tr-sel, .tr-btn, .tr-chk, .tr-acts button, #tabs button, .sh-opt, .sh-btn, .chips2 button, .seg-link, .tr-unit, .tr-step, [data-sp], [data-act]{
+  touch-action:manipulation; -webkit-tap-highlight-color:rgba(255,255,255,.14);
+  -webkit-user-select:none; user-select:none;
+}
+#tr-chart, .tr-sld, .tr-sld-track{touch-action:none}
+button:active, .tr-sel:active, .tr-btn:active, #tabs button:active, .sh-opt:active, .sh-btn:active, .tr-unit:active, .tr-step:active, .tr-acts button:active, .tr-chk:active{
+  opacity:.82; transform:scale(.98); transition:none;
+}
+.tr-in input{-webkit-user-select:text;user-select:text;touch-action:manipulation}
+.tr-in.qty{display:flex;align-items:stretch;gap:0;position:relative;padding:0}
+.tr-in.qty input{flex:1;min-width:0;padding:0 86px 0 40px;border-radius:10px}
+.tr-step{position:absolute;top:0;bottom:0;width:40px;border:0;background:transparent;color:#cfd0d4;font-size:22px;font-weight:700;z-index:1}
+.tr-step#o-qty-m{left:0}.tr-step#o-qty-p{right:52px}
+.tr-unit{position:absolute;right:4px;top:50%;transform:translateY(-50%);z-index:2;border:0;background:#2a2a30;color:#e9e9ea;font-size:11px;font-weight:700;border-radius:8px;padding:0 8px;min-height:28px;max-width:72px;line-height:1.1}
+.tr-unit:active{transform:translateY(-50%) scale(.98)}
+.tr-sld{margin:14px 4px 6px;touch-action:none;position:relative;padding:18px 0 0}
+.tr-sld-track{position:relative;height:28px;margin:0 8px}
+.tr-sld-track:before{content:"";position:absolute;left:0;right:0;top:50%;height:4px;background:#26262c;border-radius:2px;transform:translateY(-50%)}
+.tr-sld-fill{position:absolute;left:0;top:50%;height:4px;background:#e9e9ea;border-radius:2px;transform:translateY(-50%);width:0;pointer-events:none}
+.tr-sld-knob{position:absolute;top:50%;width:28px;height:28px;margin-left:-14px;margin-top:-14px;border-radius:50%;background:#fff;box-shadow:0 0 0 8px transparent;border:0;left:0;pointer-events:none}
+.tr-sld-knob:after{content:"";position:absolute;inset:-10px} /* 扩大热区由容器接管 */
+.tr-sld-bubble{position:absolute;top:-2px;transform:translate(-50%,-100%);background:#2a2a30;color:#fff;font-size:11px;font-weight:700;padding:3px 6px;border-radius:6px;pointer-events:none;opacity:0;left:0;white-space:nowrap}
+.tr-sld.drag .tr-sld-bubble, .tr-sld.show-bub .tr-sld-bubble{opacity:1}
+.tr-sld-marks{display:flex;justify-content:space-between;margin:2px 0 0}
+.tr-sld-marks button{background:none;border:0;color:#7a7a80;font-size:11px;font-weight:700;min-width:36px;min-height:32px;padding:0}
+.tr-sld-marks button.on{color:#e9e9ea}
+.tr-kv.act span:first-child{color:#e9e9ea}
+.tr-acts{flex-wrap:wrap}
+.tr-acts button{min-width:calc(50% - 8px)}
+.tr-card .hd{gap:6px;flex-wrap:wrap}
+.tr-card .hd .tr-tag{margin-right:auto}

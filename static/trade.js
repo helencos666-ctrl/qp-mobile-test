@@ -7,6 +7,10 @@ const UI_KEY = "qp_tr_ui", META_KEY = "qp_tr_meta";
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const nf = (x, d) => Number(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const TICK = { BTC: 0.1, ETH: 0.01, SOL: 0.01, BNB: 0.1, XRP: 0.0001, DOGE: 0.00001 };
+const LOT = { BTC: 0.0001, ETH: 0.0001, SOL: 0.001, BNB: 0.001, XRP: 1, DOGE: 1 }; // 下单数量精度（BTC 最多 4 位）
+const CTVAL = { BTC: 0.01, ETH: 0.1, SOL: 1, BNB: 0.01, XRP: 10, DOGE: 100 }; // 1 张合约面值（OKX 公开 ctVal 保底）
+const VIS_MIN = 12, VIS_MAX = 180, VIS_DEF = 52;
+const SNAP_PCTS = [0, 25, 50, 75, 100];
 const TFS = [["15m", "15分"], ["1h", "1时"], ["4h", "4时"], ["1d", "1日"]];
 const TF_MORE = [["1m", "1分"], ["5m", "5分"], ["30m", "30分"]];
 const decOf = step => { const s = String(step); return s.indexOf(".") < 0 ? 0 : s.split(".")[1].length; };
@@ -18,16 +22,100 @@ const cls = x => x > 0 ? "up" : x < 0 ? "dn" : "";
 const kst = () => new Date(Date.now() + 9 * 3600e3).toISOString().replace("T", " ").slice(0, 19);
 const hhmmss = ms => new Date(ms + 9 * 3600e3).toISOString().slice(11, 19);
 
-let ui = Object.assign({ mkt: "perp", asset: "BTC", tf: "15m", dir: "open", spotSide: "buy", type: "market", lev: 3, qty: "", price: "", pct: 0, tpsl: false, tp: "", sl: "", btab: "pos", prec: 1, s07: true },
+let ui = Object.assign({ mkt: "perp", asset: "BTC", tf: "15m", dir: "open", spotSide: "buy", actSide: "long", unit: "coin", type: "market", lev: 3, qty: "", price: "", pct: 0, tpsl: false, tp: "", sl: "", btab: "pos", prec: 1, s07: true },
   (() => { try { return JSON.parse(localStorage.getItem(UI_KEY) || "{}"); } catch (e) { return {}; } })());
 let book = S.load();
 let px = { prices: {}, source: "", as_of: 0, live: false };
 const cachedPx = S.loadPrices(); if (cachedPx && cachedPx.prices) px = Object.assign({}, cachedPx, { live: false });
 let meta = (() => { try { return JSON.parse(localStorage.getItem(META_KEY) || "null") || { funding: {}, levmax: {} }; } catch (e) { return { funding: {}, levmax: {} }; } })();
-let bk = null, candles = [], sel = -1, off = 0, vis = 52, lastDir = {}, root = null, timers = [], busy = false, bottomKey = "", firstLive = true;
+let bk = null, candles = [], sel = -1, off = 0, vis = VIS_DEF, lastDir = {}, root = null, timers = [], busy = false, bottomKey = "", firstLive = true, chartRaf = 0;
 
 const saveUI = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) {} };
 const maxLevOf = a => S.maxLev(a, meta.levmax);
+const lotOf = a => LOT[a] || 0.0001;
+const lotDec = a => decOf(lotOf(a));
+const ctVal = a => CTVAL[a] || 0.01;
+function roundLot(a, x, mode) {
+  const step = lotOf(a), n = Number(x);
+  if (!(n > 0)) return 0;
+  const q = mode === "round" ? Math.round(n / step) : Math.floor(n / step + 1e-12);
+  return Math.max(0, +(q * step).toFixed(lotDec(a)));
+}
+function fmtLot(a, x) {
+  const n = roundLot(a, x, "down");
+  if (!(n > 0)) return "";
+  return n.toFixed(lotDec(a)).replace(/\.?(0+)$/, "");
+}
+function fmtAmt(x) { if (!(x > 0)) return ""; return (Math.floor(x * 100 + 1e-9) / 100).toFixed(2).replace(/\.?(0+)$/, (m) => m.startsWith(".") ? "" : m); }
+function actSide() {
+  if (ui.mkt === "spot") return ui.spotSide;
+  if (ui.dir === "close") {
+    if (posQty(ui.asset, ui.actSide) > 0) return ui.actSide;
+    if (posQty(ui.asset, "long") > 0) return "long";
+    if (posQty(ui.asset, "short") > 0) return "short";
+  }
+  return ui.actSide === "short" ? "short" : "long";
+}
+function unitLabel() {
+  if (ui.unit === "usdt") return ui.mkt === "perp" && ui.dir !== "close" ? "成本" : "金额";
+  if (ui.unit === "cont") return "张";
+  return ui.asset;
+}
+function cycleUnit() {
+  const next = ui.unit === "coin" ? "usdt" : (ui.unit === "usdt" && ui.mkt === "perp" ? "cont" : "coin");
+  ui.unit = next; saveUI(); paintQty(); derive();
+}
+function coinToUsdt(qty, price, side) {
+  if (!(qty > 0 && price > 0)) return 0;
+  if (ui.mkt === "perp" && ui.dir !== "close") return qty * price / ui.lev; // 开仓成本（保证金）
+  return qty * price; // 现货金额 / 平仓名义
+}
+function usdtToCoin(amt, price) {
+  if (!(amt > 0 && price > 0)) return 0;
+  if (ui.mkt === "perp" && ui.dir !== "close") return amt * ui.lev / price;
+  return amt / price;
+}
+function displayToCoin(raw) {
+  const n = Number(String(raw).replace(/,/g, ""));
+  if (!(n > 0)) return 0;
+  const price = orderPrice(actSide());
+  if (ui.unit === "usdt") return roundLot(ui.asset, usdtToCoin(n, price), "down");
+  if (ui.unit === "cont") return roundLot(ui.asset, n * ctVal(ui.asset), "down");
+  return roundLot(ui.asset, n, "down");
+}
+function coinToDisplay(qty) {
+  if (!(qty > 0)) return "";
+  const price = orderPrice(actSide());
+  if (ui.unit === "usdt") return fmtAmt(coinToUsdt(qty, price));
+  if (ui.unit === "cont") return String(Math.max(1, Math.floor(qty / ctVal(ui.asset) + 1e-12)));
+  return fmtLot(ui.asset, qty);
+}
+function paintQty() { const i = $("#o-qty"); if (i && document.activeElement !== i) i.value = coinToDisplay(Number(ui.qty) || 0); const u = $("#o-unit"); if (u) u.textContent = unitLabel(); }
+function maxOpen(side) {
+  const a = ui.asset;
+  if (ui.mkt === "perp" && ui.dir === "close") return posQty(a, side);
+  return S.maxQty(book, ui.mkt, side, a, orderPrice(side), ui.lev);
+}
+function requestChart() {
+  if (chartRaf) return;
+  chartRaf = requestAnimationFrame(() => { chartRaf = 0; if (root) drawChart(); });
+}
+function resetChartView() { vis = VIS_DEF; off = 0; sel = -1; requestChart(); }
+function chartPinch(scale, frac) {
+  frac = frac == null ? 0.5 : frac;
+  scale = Number(scale) || 1;
+  if (!(scale > 0)) return;
+  const mid = (candles.length - off) - vis * (1 - frac);
+  vis = Math.max(VIS_MIN, Math.min(VIS_MAX, Math.round(vis / scale)));
+  off = Math.max(0, Math.min(Math.max(0, candles.length - vis), Math.round(candles.length - (mid + vis * (1 - frac)))));
+  requestChart();
+}
+function chartPan(dxPx) {
+  const cv = $("#tr-chart"); if (!cv) return;
+  const cw = (cv.clientWidth - 52) / vis;
+  off = Math.max(0, Math.min(Math.max(0, candles.length - vis), Math.round(off + dxPx / cw)));
+  requestChart();
+}
 const live = () => !!(px.live && px.prices && px.prices[ui.asset]);
 const P = a => px.prices[a] || {};
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, 3200); }
@@ -48,6 +136,7 @@ function openSheet(build) {
   return new Promise(res => {
     const sh = $("#sheet"), box = $("#sheetbox");
     box.innerHTML = "";
+    const toastEl = $("#toast"); if (toastEl) toastEl.hidden = true;
     const close = v => { sh.hidden = true; sh.onclick = null; res(v); };
     sh.onclick = e => { if (e.target === sh) close(undefined); };
     build(box, close);
@@ -133,7 +222,7 @@ function buildStatic() {
 /* ---------- 事件（全部用委托，页面更新时不会丢点击） ---------- */
 function bind() {
   root.addEventListener("click", async e => {
-    const t = e.target.closest("button, .tr-chk, .bk-r");
+    const t = e.target.closest("button, .tr-chk, .bk-r, [data-act]");
     if (!t || !root.contains(t)) return;
     if (t.dataset.m) { ui.mkt = t.dataset.m; ui.dir = "open"; ui.qty = ""; ui.pct = 0; ui.price = ""; saveUI(); clampLev(); renderAll(true); return; }
     if (t.id === "tr-gear") return gearSheet();
@@ -145,9 +234,15 @@ function bind() {
     if (t.dataset.ss) { ui.spotSide = t.dataset.ss; ui.qty = ""; ui.pct = 0; saveUI(); renderPanel(); return; }
     if (t.id === "o-type") { const v = await choiceSheet("委托类型", [{ v: "market", label: "市价委托" }, { v: "limit", label: "限价委托" }], ui.type); if (v) { ui.type = v; ui.price = ""; saveUI(); renderPanel(); } return; }
     if (t.id === "o-lev") return levSheet();
-    if (t.dataset.pct) return setPct(Number(t.dataset.pct));
+    if (t.id === "o-mm") return mmSheet();
+    if (t.id === "o-unit") { cycleUnit(); return; }
+    if (t.id === "o-qty-m") return stepQty(-1);
+    if (t.id === "o-qty-p") return stepQty(1);
+    if (t.dataset.sp != null) { setPct(Number(t.dataset.sp)); return; }
+    if (t.dataset.act) { ui.actSide = t.dataset.act; saveUI(); syncSlider(); derive(); return; }
+    if (t.dataset.adj) return marginSheet(t.dataset.adj);
     if (t.id === "o-tpsl") { ui.tpsl = !ui.tpsl; saveUI(); renderPanel(); return; }
-    if (t.dataset.go) return submit(t.dataset.go);
+    if (t.dataset.go) { ui.actSide = t.dataset.go === "buy" || t.dataset.go === "long" ? (t.dataset.go === "buy" ? "buy" : "long") : (t.dataset.go === "sell" && ui.mkt === "spot" ? "sell" : "short"); saveUI(); return submit(t.dataset.go); }
     if (t.dataset.bt) { ui.btab = t.dataset.bt; saveUI(); renderBottom(true); return; }
     if (t.dataset.cancel) return cancel(t.dataset.cancel);
     if (t.id === "cancel-all") return cancelAllOrders();
@@ -159,46 +254,150 @@ function bind() {
   });
   root.addEventListener("input", e => {
     const t = e.target;
-    if (t.id === "o-qty") { ui.qty = t.value; ui.pct = 0; syncDots(); derive(); }
+    if (t.id === "o-qty") { ui.qty = String(displayToCoin(t.value) || ""); ui.pct = pctFromQty(); syncSlider(); derive(); }
     else if (t.id === "o-price") { ui.price = t.value; derive(); }
     else if (t.id === "o-tp") { ui.tp = t.value; derive(); }
     else if (t.id === "o-sl") { ui.sl = t.value; derive(); }
   });
-  const cv = $("#tr-chart"); let drag = null;
-  cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, off, moved: false }; try { cv.setPointerCapture(e.pointerId); } catch (x) {} });
-  cv.addEventListener("pointermove", e => { if (!drag) return; const dx = e.clientX - drag.x; if (Math.abs(dx) > 6) drag.moved = true; if (drag.moved) { const cw = (cv.clientWidth - 52) / vis; off = Math.max(0, Math.min(Math.max(0, candles.length - vis), Math.round(drag.off + dx / cw))); drawChart(); } });
-  cv.addEventListener("pointerup", e => { if (drag && !drag.moved) { const i = idxAt(e.clientX - cv.getBoundingClientRect().left); sel = (i === sel ? -1 : i); drawChart(); } drag = null; });
-  cv.addEventListener("pointercancel", () => { drag = null; });
-  window.addEventListener("resize", () => { if (root) drawChart(); });
+  root.addEventListener("change", e => {
+    if (e.target.id === "o-qty") { ui.qty = String(displayToCoin(e.target.value) || ""); e.target.value = coinToDisplay(Number(ui.qty) || 0); saveUI(); syncSlider(); derive(); }
+  });
+  bindSlider();
+  bindChart($("#tr-chart"));
+  window.addEventListener("resize", () => { if (root) requestChart(); });
+}
+
+function bindSlider() {
+  const sl = $("#o-sld"); if (!sl || sl.dataset.bound) return;
+  sl.dataset.bound = "1";
+  let dragging = false;
+  const loc = e => {
+    const tr = $("#o-sld-track") || sl;
+    const r = tr.getBoundingClientRect();
+    const x = ("touches" in e && e.touches[0] ? e.touches[0].clientX : e.clientX);
+    return Math.max(0, Math.min(100, (x - r.left) / r.width * 100));
+  };
+  const snap = p => { let b = SNAP_PCTS[0], d = 1e9; SNAP_PCTS.forEach(v => { const x = Math.abs(v - p); if (x < d) { d = x; b = v; } }); return d <= 6 ? b : Math.round(p); };
+  const move = e => { if (!dragging) return; e.preventDefault(); setPct(loc(e), true); };
+  const end = e => { if (!dragging) return; dragging = false; sl.classList.remove("drag"); setPct(snap(loc(e.changedTouches ? e.changedTouches[0] || e : e)), false); };
+  const start = e => { if (e.target.closest("[data-sp]")) return; dragging = true; sl.classList.add("drag"); e.preventDefault(); try { sl.setPointerCapture && sl.setPointerCapture(e.pointerId); } catch (x) {} setPct(loc(e), true); };
+  sl.addEventListener("pointerdown", start);
+  sl.addEventListener("pointermove", move);
+  sl.addEventListener("pointerup", end);
+  sl.addEventListener("pointercancel", end);
+  sl.addEventListener("touchstart", start, { passive: false });
+  sl.addEventListener("touchmove", move, { passive: false });
+  sl.addEventListener("touchend", end, { passive: false });
+}
+
+function bindChart(cv) {
+  if (!cv || cv.dataset.bound) return;
+  cv.dataset.bound = "1";
+  const pts = new Map();
+  let mode = null, st = null, lastTap = 0;
+  const pt = (e, t) => ({ x: t.clientX, y: t.clientY, id: t.identifier != null ? t.identifier : e.pointerId });
+  const list = e => e.touches ? Array.from(e.touches).map(t => pt(e, t)) : (pts.size ? Array.from(pts.values()) : [pt(e, e)]);
+  function down(e) {
+    e.preventDefault();
+    if (e.touches) { pts.clear(); Array.from(e.touches).forEach(t => pts.set(t.identifier, pt(e, t))); }
+    else { pts.set(e.pointerId, pt(e, e)); try { cv.setPointerCapture(e.pointerId); } catch (x) {} }
+    const L = list(e);
+    if (L.length >= 2) {
+      mode = "pinch";
+      const d = Math.hypot(L[0].x - L[1].x, L[0].y - L[1].y) || 1;
+      const mid = (L[0].x + L[1].x) / 2;
+      const r = cv.getBoundingClientRect();
+      st = { vis, off, dist: d, frac: Math.max(0, Math.min(1, (mid - r.left) / Math.max(1, r.width - 52))) };
+    } else {
+      mode = "pan";
+      st = { x: L[0].x, off, vis, moved: false, t: Date.now() };
+    }
+  }
+  function move(e) {
+    if (!mode) return;
+    e.preventDefault();
+    if (e.touches) { pts.clear(); Array.from(e.touches).forEach(t => pts.set(t.identifier, pt(e, t))); }
+    else if (e.pointerId != null) pts.set(e.pointerId, pt(e, e));
+    const L = list(e);
+    if (mode === "pinch" && L.length >= 2 && st && st.dist) {
+      const d = Math.hypot(L[0].x - L[1].x, L[0].y - L[1].y) || 1;
+      vis = st.vis; off = st.off;
+      chartPinch(d / st.dist, st.frac);
+    } else if (mode === "pan" && L.length === 1 && st) {
+      const dx = L[0].x - st.x;
+      if (Math.abs(dx) > 6) st.moved = true;
+      if (st.moved) { off = st.off; vis = st.vis; chartPan(dx); }
+    }
+  }
+  function up(e) {
+    e.preventDefault();
+    if (e.changedTouches) Array.from(e.changedTouches).forEach(t => pts.delete(t.identifier));
+    else pts.delete(e.pointerId);
+    const left = e.touches ? e.touches.length : pts.size;
+    if (mode === "pan" && st && !st.moved) {
+      const now = Date.now();
+      if (now - lastTap < 320) { resetChartView(); lastTap = 0; }
+      else {
+        lastTap = now;
+        const i = idxAt((e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : e.clientX) - cv.getBoundingClientRect().left);
+        sel = (i === sel ? -1 : i); requestChart();
+      }
+    }
+    if (left >= 2) return;
+    if (left === 1) { const L = list(e); mode = "pan"; st = { x: L[0] ? L[0].x : 0, off, vis, moved: false, t: Date.now() }; }
+    else { mode = null; st = null; pts.clear(); }
+  }
+  ["pointerdown", "touchstart"].forEach(ev => cv.addEventListener(ev, down, { passive: false }));
+  ["pointermove", "touchmove"].forEach(ev => cv.addEventListener(ev, move, { passive: false }));
+  ["pointerup", "pointercancel", "touchend", "touchcancel"].forEach(ev => cv.addEventListener(ev, up, { passive: false }));
 }
 
 /* ---------- 辅助 ---------- */
 function clampLev() { const m = maxLevOf(ui.asset); ui.lev = Math.max(1, Math.min(m, Number(ui.lev) || 3)); }
 function refPx(side) { const p = P(ui.asset); return side === "buy" || side === "long" ? S.askOf(p) : S.bidOf(p); }
 function orderPrice(side) { if (ui.type === "limit") { const v = Number(ui.price); return v > 0 ? v : refPx(side); } return refPx(side); }
-function setPct(p) {
+function setPct(p, live) {
+  p = Math.max(0, Math.min(100, Number(p) || 0));
   ui.pct = p;
-  const mode = ui.mkt, a = ui.asset;
-  let side = mode === "spot" ? ui.spotSide : "long";
-  if (mode === "perp" && ui.dir === "close") {
-    const q = side === "long" ? posQty(a, "long") : 0; ui.qty = q ? trim(q * p / 100) : "";
-  } else {
-    const price = orderPrice(side);
-    const mq = S.maxQty(book, mode, side, a, price, ui.lev);
-    ui.qty = mq ? trim(mq * p / 100) : "";
-  }
-  const i = $("#o-qty"); if (i) i.value = ui.qty;
-  syncDots(); derive();
+  const side = actSide(), mq = maxOpen(side);
+  ui.qty = p <= 0 || !(mq > 0) ? "" : String(roundLot(ui.asset, mq * p / 100, "down"));
+  paintQty(); syncSlider(live); if (!live) saveUI(); derive();
 }
-function trim(x) { return String(Math.floor(x * 1e8) / 1e8); }
+function pctFromQty() {
+  const mq = maxOpen(actSide()), q = Number(ui.qty) || 0;
+  if (!(mq > 0) || !(q > 0)) return 0;
+  return Math.max(0, Math.min(100, +(q / mq * 100).toFixed(1)));
+}
+function stepQty(dir) {
+  const a = ui.asset, price = orderPrice(actSide());
+  let q = Number(ui.qty) || 0;
+  if (ui.unit === "cont") q = roundLot(a, q + dir * ctVal(a), "round");
+  else if (ui.unit === "usdt") q = roundLot(a, usdtToCoin((coinToUsdt(q, price) || 0) + dir * (ui.mkt === "perp" && ui.dir !== "close" ? 1 : 10), price), "down");
+  else q = roundLot(a, q + dir * lotOf(a), "round");
+  const mq = maxOpen(actSide());
+  if (q > mq) q = roundLot(a, mq, "down");
+  ui.qty = q > 0 ? String(q) : "";
+  ui.pct = pctFromQty();
+  paintQty(); syncSlider(); saveUI(); derive();
+}
+function syncSlider(live) {
+  if (!root) return;
+  const pct = Number(ui.pct) || 0;
+  const fill = $("#o-sld-fill"), knob = $("#o-sld-knob"), bub = $("#o-sld-bubble"), sl = $("#o-sld");
+  if (fill) fill.style.width = pct + "%";
+  if (knob) knob.style.left = pct + "%";
+  if (bub) { bub.textContent = Math.round(pct) + "%"; bub.style.left = pct + "%"; }
+  if (sl) sl.classList.toggle("show-bub", !!live || sl.classList.contains("drag"));
+  root.querySelectorAll("[data-sp]").forEach(b => b.classList.toggle("on", Number(b.dataset.sp) === Math.round(pct)));
+}
 function posQty(a, side) { return book.positions.filter(p => p.kind === "perp" && p.asset === a && p.side === side).reduce((s, p) => s + p.qty, 0); }
-function syncDots() { root.querySelectorAll(".tr-dots button").forEach(b => b.classList.toggle("on", Number(b.dataset.pct) <= ui.pct && ui.pct > 0 || (b.dataset.pct === "0" && !ui.pct))); }
 function errCN(e, r2) {
-  return { no_price: "暂无行情，不能下单", insufficient: "可用资金不足", bad_amount: "请输入数量", bad_qty: "数量不对", no_position: "没有可平/可卖的持仓", bad_asset: "不支持该币种", bad_order: "参数不对",
-    bad_price: "请输入限价", bad_tpsl: "止盈止损方向不对（多：止盈>现价>止损；空相反）", lev_too_high: "超过该品种最大杠杆 " + ((r2 && r2.max) || ""), not_found: "找不到该记录" }[e] || "无法完成";
+  const map = { no_price: "暂无行情，不能下单", insufficient: "可用资金不足", bad_amount: "请输入数量", bad_qty: "数量不对", no_position: "没有可平/可卖的持仓", bad_asset: "不支持该币种", bad_order: "参数不对",
+    bad_price: "请输入限价", bad_tpsl: "止盈止损方向不对（多：止盈>现价>止损；空相反）", lev_too_high: "超过该品种最大杠杆 " + ((r2 && r2.max) || ""), not_found: "找不到该记录",
+    mode_locked: "当前币对有持仓或委托，无法切换保证金模式", margin_floor: "再减会低于维持保证金（含缓冲）", cross_no_adjust: "全仓不能单独调整保证金", bad_mode: "保证金模式不对" };
+  return map[e] || "无法完成";
 }
 
-/* ---------- 渲染 ---------- */
 function renderAll(full) { renderTop(); renderTf(); renderPanel(); renderBook(); renderBottom(true); drawChart(); updateHead(); }
 function renderTop() {
   root.querySelectorAll(".mk").forEach(b => b.classList.toggle("on", b.dataset.m === ui.mkt));
@@ -237,30 +436,37 @@ function renderPanel() {
   let h = "";
   if (perp) h += `<div class="tr-seg"><button type="button" data-dir="open" class="${ui.dir === "open" ? "on" : ""}">开仓</button><button type="button" data-dir="close" class="${close ? "on" : ""}">平仓</button></div>`;
   else h += `<div class="tr-seg ${ui.spotSide === "sell" ? "sell" : ""}"><button type="button" data-ss="buy" class="${ui.spotSide === "buy" ? "on" : ""}">买入</button><button type="button" data-ss="sell" class="s ${ui.spotSide === "sell" ? "on" : ""}">卖出</button></div>`;
-  if (perp && !close) h += `<div class="tr-row"><div class="tr-sel" style="flex:.8;color:#cfcfd4" aria-label="保证金模式">逐仓</div><button type="button" class="tr-sel" id="o-lev" style="flex:1"><span id="o-levv">${ui.lev}x</span><span class="ar">▼</span></button></div>`;
+  if (perp && !close) { const mm0 = S.getMarginMode(book, a); h += `<div class="tr-row"><button type="button" class="tr-sel" id="o-mm" style="flex:.9"><span id="o-mmv">${mm0 === "cross" ? "全仓" : "逐仓"}</span><span class="ar">▼</span></button><button type="button" class="tr-sel" id="o-lev" style="flex:1"><span id="o-levv">${ui.lev}x</span><span class="ar">▼</span></button></div>`; }
   if (!close) h += `<div class="tr-row"><button type="button" class="tr-sel" id="o-type"><span>${ui.type === "limit" ? "限价委托" : "市价委托"}</span><span class="ar">▼</span></button></div>`;
   if (lim) h += `<div class="tr-in"><input id="o-price" type="text" inputmode="decimal" autocomplete="off" placeholder="价格" value="${esc(ui.price)}"><span class="u">USDT</span></div>`;
-  h += `<div class="tr-in"><input id="o-qty" type="text" inputmode="decimal" autocomplete="off" placeholder="数量" value="${esc(ui.qty)}"><span class="u">${u}</span></div>`;
-  h += `<div class="tr-dots">${[0, 25, 50, 75, 100].map(p => `<button type="button" data-pct="${p}" class="${p === 0 ? (ui.pct ? "" : "on") : (ui.pct >= p ? "on" : "")}" aria-label="${p}%"></button>`).join("")}</div>`;
+  h += `<div class="tr-in qty"><button type="button" class="tr-step" id="o-qty-m" aria-label="减少">−</button>`
+    + `<input id="o-qty" type="text" inputmode="decimal" autocomplete="off" placeholder="数量" value="${esc(coinToDisplay(Number(ui.qty) || 0))}">`
+    + `<button type="button" class="tr-step" id="o-qty-p" aria-label="增加">+</button>`
+    + `<button type="button" class="tr-unit" id="o-unit">${esc(unitLabel())}</button></div>`;
+  h += `<div class="tr-sld" id="o-sld"><div class="tr-sld-track" id="o-sld-track"><div class="tr-sld-fill" id="o-sld-fill"></div><div class="tr-sld-knob" id="o-sld-knob"></div><div class="tr-sld-bubble" id="o-sld-bubble">0%</div></div>`
+    + `<div class="tr-sld-marks">${[0,25,50,75,100].map(n => `<button type="button" data-sp="${n}">${n === 0 ? "0" : n + "%"}</button>`).join("")}</div></div>`;
   h += `<div class="tr-kv"><span>可用</span><span id="o-avail">--</span></div>`;
   if (perp && !close) {
     h += `<div class="tr-chk ${ui.tpsl ? "on" : ""}" id="o-tpsl"><i></i><span>止盈/止损</span></div>`;
     if (ui.tpsl) h += `<div class="tr-in"><input id="o-tp" type="text" inputmode="decimal" autocomplete="off" placeholder="止盈触发价" value="${esc(ui.tp)}"><span class="u">USDT</span></div><div class="tr-in"><input id="o-sl" type="text" inputmode="decimal" autocomplete="off" placeholder="止损触发价" value="${esc(ui.sl)}"><span class="u">USDT</span></div>`;
   }
-  const blk = (side, label, klass) => `<div class="tr-kv"><span>${side === "long" || side === "buy" ? (close ? "可平多" : perp ? "可开多" : "可买") : (close ? "可平空" : perp ? "可开空" : "可卖")}</span><span id="o-max-${side}">--</span></div>` +
+  const blk = (side, label, klass) => `<div class="tr-kv" data-act="${side}"><span>${side === "long" || side === "buy" ? (close ? "可平多" : perp ? "可开多" : "可买") : (close ? "可平空" : perp ? "可开空" : "可卖")}</span><span id="o-max-${side}">--</span></div>` +
     (close ? "" : `<div class="tr-kv"><span>成本</span><span id="o-cost-${side}">--</span></div>`) +
     (perp && !close ? `<div class="tr-kv"><span>预估强平价</span><span id="o-liq-${side}">--</span></div>` : "") +
     `<button type="button" class="tr-btn ${klass}" data-go="${side}" id="o-go-${side}">${label}</button>`;
   if (perp && !close) h += blk("long", `开多 ${ui.lev}x`, "buy") + blk("short", `开空 ${ui.lev}x`, "sell");
   else if (close) h += blk("long", "平多", "sell") + blk("short", "平空", "buy");
   else h += ui.spotSide === "buy" ? blk("buy", "买入 " + a, "buy") : blk("sell", "卖出 " + a, "sell");
-  h += `<div class="tr-err" id="o-err"></div><div class="tr-warn" id="o-warn"></div><div class="tr-note">【虚拟模拟，不是真实交易】手续费：市价 0.05%、限价成交 0.02%。${perp ? "合约价格按公开现货指数价模拟，逐仓。" : ""}限价/止盈止损只在 App 打开时按行情检查，重新打开会按 K 线补查。</div>`;
+  const mmNote = perp ? (S.getMarginMode(book, a) === "cross" ? "全仓（共享可用余额）" : "逐仓（可调整保证金）") : "";
+  h += `<div class="tr-err" id="o-err"></div><div class="tr-warn" id="o-warn"></div><div class="tr-note">【虚拟模拟，不是真实交易】手续费：市价 0.05%、限价成交 0.02%。${perp ? "合约价格按公开现货指数价模拟，"+mmNote+"。" : ""}限价/止盈止损只在 App 打开时按行情检查，重新打开会按 K 线补查。</div>`;
   $("#tr-panel").innerHTML = h;
+  bindSlider();
+  syncSlider();
   derive();
 }
 function curOrder(side) {
   const perp = ui.mkt === "perp";
-  const o = { mode: ui.mkt, side, type: ui.type, asset: ui.asset, qty: Number(ui.qty) || 0, price: Number(ui.price) || 0, leverage: ui.lev };
+  const o = { mode: ui.mkt, side, type: ui.type, asset: ui.asset, qty: roundLot(ui.asset, Number(ui.qty) || 0, "down"), price: Number(ui.price) || 0, leverage: ui.lev, mm: S.getMarginMode(book, ui.asset) };
   if (perp && ui.tpsl) { o.tp = Number(ui.tp) || 0; o.sl = Number(ui.sl) || 0; }
   return o;
 }
@@ -274,21 +480,26 @@ function derive() {
     const isBuy = side === "buy" || side === "long";
     const price = close ? (side === "long" ? S.bidOf(P(a)) : S.askOf(P(a))) : orderPrice(side);
     const mx = $("#o-max-" + side);
-    if (close) mx.textContent = nf(posQty(a, side), 6) + " " + a;
-    else mx.textContent = nf(S.maxQty(book, ui.mkt, side, a, price, ui.lev), 6) + " " + a;
+    const mq = close ? posQty(a, side) : S.maxQty(book, ui.mkt, side, a, price, ui.lev);
+    mx.textContent = (fmtLot(a, mq) || "0") + " " + a;
     const qty = Number(ui.qty) || 0;
     const btn = $("#o-go-" + side);
     if (close) { btn.disabled = !L || !(qty > 0) || qty > posQty(a, side) + 1e-12; return; }
     const cost = $("#o-cost-" + side), liq = $("#o-liq-" + side);
     if (perp) {
-      liq.textContent = price > 0 ? nf(S.liqPrice(price, side, ui.lev), pxDec(a)) : "--";
+      const prev0 = qty > 0 ? S.preview(book, curOrder(side), px.prices, meta.levmax) : null;
+      if (liq) liq.textContent = (prev0 && prev0.ok && prev0.liq > 0) ? nf(prev0.liq, pxDec(a)) : (S.getMarginMode(book, a) === "isolated" && price > 0 ? nf(S.liqPrice(price, side, ui.lev), pxDec(a)) : "--");
       cost.textContent = qty > 0 && price > 0 ? nf(qty * price / ui.lev, 2) + " USDT" : "--";
     } else cost.textContent = qty > 0 && price > 0 ? (isBuy ? nf(qty * price * (1 + S.FEE_TAKER), 2) : nf(qty * price * (1 - S.FEE_TAKER), 2)) + " USDT" : "--";
     const prev = qty > 0 ? S.preview(book, curOrder(side), px.prices, meta.levmax) : null;
     btn.disabled = !L || !prev || !prev.ok;
     if (prev && !prev.ok && qty > 0) errTxt = errCN(prev.error, prev);
   });
-  if (perp && !close && ui.lev > 20) warn = `⚠ ${ui.lev}x 杠杆：价格反向仅约 ${S.liqMovePct(ui.lev)}% 就会强平，亏光保证金。`;
+  root.querySelectorAll("[data-act]").forEach(el => el.classList.toggle("act", el.dataset.act === actSide()));
+  if (perp && !close && ui.lev > 20) {
+    const mm = S.getMarginMode(book, a);
+    warn = mm === "cross" ? `⚠ ${ui.lev}x 全仓：强平价按账户权益计算，其他全仓浮动盈亏会计入。` : `⚠ ${ui.lev}x 杠杆：价格反向仅约 ${S.liqMovePct(ui.lev)}% 就会强平，亏光该仓保证金。`;
+  }
   const e = $("#o-err"); if (e) e.textContent = !L ? "没有最新行情，只能查看，不能下单" : errTxt;
   const w = $("#o-warn"); if (w) w.textContent = warn;
 }
@@ -318,7 +529,7 @@ async function candleLoop() {
   const a = ui.asset, tf = ui.tf;
   const c = await api("/api/m/candles?asset=" + a + "&bar=" + tf);
   if (!root || a !== ui.asset || tf !== ui.tf) return;
-  if (c && c.candles) { candles = c.candles; drawChart(); }
+  if (c && c.candles) { candles = c.candles; requestChart(); }
 }
 async function catchUp() {
   const need = book.orders.length || book.positions.some(p => p.kind === "perp");
@@ -372,7 +583,7 @@ function chartLevels() {
     out.push({ px: p.entry, t: (L ? "多 " : "空 ") + p.leverage + "x 入场", col: c, k: "pos", solid: true });
     if (p.tp) out.push({ px: p.tp, t: "止盈", col: "up", k: "tp" });
     if (p.sl) out.push({ px: p.sl, t: "止损", col: "dn", k: "sl" });
-    if (p.liq) out.push({ px: p.liq, t: "强平", col: "#ffb020", k: "liq" });
+    const liq = S.liqOf(book, p, px.prices); if (liq) out.push({ px: liq, t: "强平", col: "#ffb020", k: "liq" });
   });
   (book.orders || []).filter(o => o.asset === a).forEach(o => out.push({ px: o.price, t: "委托 " + (o.side === "buy" || o.side === "long" ? "买" : "卖") + (o.mode === "perp" ? "(" + (o.side === "long" ? "多" : "空") + ")" : ""), col: "#9aa0ff", k: "ord" }));
   if (ui.s07 !== false && window.QPApp && window.QPApp._snap) {
@@ -447,6 +658,77 @@ async function pairSheet() {
   const v = await choiceSheet("选择品种", opts, ui.asset);
   if (v && v !== ui.asset) { ui.asset = v; ui.qty = ""; ui.pct = 0; ui.price = ""; saveUI(); clampLev(); bk = null; candles = []; sel = -1; off = 0; renderAll(true); loop(); candleLoop(); }
 }
+
+function mmSheet() {
+  if (S.pairBusy(book, ui.asset)) { toast("当前币对有持仓或委托，无法切换保证金模式"); return; }
+  const cur = S.getMarginMode(book, ui.asset);
+  choiceSheet("保证金模式", [
+    { v: "isolated", label: "逐仓", right: "保证金固定，可加/减" },
+    { v: "cross", label: "全仓", right: "共享账户可用余额" }
+  ], cur).then(v => {
+    if (!v || v === cur) return;
+    const r2 = S.setMarginMode(book, ui.asset, v);
+    if (!r2.ok) { toast(errCN(r2.error)); return; }
+    book = r2.book; S.save(book); renderPanel(); toast(v === "cross" ? "已切换为全仓" : "已切换为逐仓");
+  });
+}
+function marginSheet(pid) {
+  const pos0 = book.positions.find(p => p.id === pid);
+  if (!pos0 || pos0.kind !== "perp") return;
+  if (S.isCross(pos0)) { toast(errCN("cross_no_adjust")); return; }
+  openSheet((box, close) => {
+    box.appendChild(el("h4", "", "调整保证金 · " + pos0.asset + (pos0.side === "long" ? " 多 " : " 空 ") + pos0.leverage + "x"));
+    box.appendChild(el("p", "", "【虚拟模拟，不是真实交易】减少时会保留维持保证金加 10% 缓冲。"));
+    const tabs = el("div", "tr-seg"); tabs.style.margin = "8px 0";
+    const bAdd = el("button", "on", "增加"), bRed = el("button", "", "减少");
+    bAdd.type = bRed.type = "button"; tabs.appendChild(bAdd); tabs.appendChild(bRed); box.appendChild(tabs);
+    const inp = el("input", "sh-in"); inp.type = "text"; inp.inputMode = "decimal"; inp.placeholder = "保证金 USDT"; box.appendChild(inp);
+    const chips = el("div", "sh-chips"); box.appendChild(chips);
+    const info = el("div", "tr-warn"); box.appendChild(info);
+    const err = el("div", "tr-err"); box.appendChild(err);
+    let tab = "add";
+    const capOf = () => {
+      const p = S.previewAdjust(book, pid, 0, px.prices);
+      return tab === "add" ? (p.maxAdd || 0) : (p.maxReduce || 0);
+    };
+    const refresh = () => {
+      bAdd.className = tab === "add" ? "on" : "";
+      bRed.className = tab === "reduce" ? "on" : "";
+      const cap = capOf(), raw = Number(inp.value);
+      const amt = raw > 0 ? raw : 0;
+      const delta = tab === "add" ? amt : -amt;
+      const p = S.previewAdjust(book, pid, amt ? delta : 0, px.prices);
+      const d = pxDec(pos0.asset);
+      chips.innerHTML = "";
+      [25, 50, 75, 100].forEach(n => {
+        const b = el("button", "", n + "%"); b.type = "button";
+        b.onclick = () => { inp.value = (Math.floor(cap * n / 100 * 100) / 100).toFixed(2); refresh(); };
+        chips.appendChild(b);
+      });
+      if (!p.ok && amt) { err.textContent = errCN(p.error, p); info.innerHTML = ""; return; }
+      err.textContent = "";
+      const liq0 = p.liq, liq1 = amt && p.ok ? p.liqAfter : liq0;
+      info.innerHTML = `当前保证金 <b>${nf(p.margin, 2)}</b> USDT → 调整后 <b>${nf(amt && p.ok ? p.marginAfter : p.margin, 2)}</b><br>`
+        + `预估强平价 <b>${liq0 > 0 ? nf(liq0, d) : "--"}</b> → <b>${liq1 > 0 ? nf(liq1, d) : "--"}</b><br>`
+        + `可${tab === "add" ? "增加" : "减少"}最多 <b>${nf(cap, 2)}</b> USDT · 可用 ${nf(book.cash, 2)}`;
+    };
+    bAdd.onclick = () => { tab = "add"; inp.value = ""; refresh(); };
+    bRed.onclick = () => { tab = "reduce"; inp.value = ""; refresh(); };
+    inp.oninput = refresh;
+    refresh();
+    const ok = el("button", "sh-btn ok", "确认调整"); ok.type = "button";
+    ok.onclick = () => {
+      const amt = Number(inp.value);
+      if (!(amt > 0)) { err.textContent = errCN("bad_amount"); return; }
+      const r2 = S.adjustMargin(book, pid, tab === "add" ? amt : -amt, px.prices, kst());
+      if (!r2.ok) { err.textContent = errCN(r2.error, r2); return; }
+      book = r2.book; S.save(book); bottomKey = ""; renderBottom(true); derive(); requestChart();
+      toast(tab === "add" ? "已增加保证金" : "已减少保证金"); close(true);
+    };
+    const no = el("button", "sh-btn no", "取消"); no.type = "button"; no.onclick = () => close(false);
+    box.appendChild(ok); box.appendChild(no);
+  });
+}
 async function gearSheet() {
   const cur = window.QPApp.getUD();
   const v = await choiceSheet("设置", [{ v: "gu", label: "涨跌颜色：绿涨红跌（默认，同 OKX）" }, { v: "ru", label: "涨跌颜色：红涨绿跌" },
@@ -517,7 +799,7 @@ async function submit(side) {
     if (!prev.ok) { toast(errCN(prev.error, prev)); return; }
     const sd = { buy: "买入", sell: "卖出", long: "开多", short: "开空" }[side];
     let t = `${a} ${perp ? "永续 " : "现货 "}${sd}（${prev.rests ? "限价挂单" : prev.type === "limit" ? "限价·立即成交" : "市价"}）\n价格 ${nf(prev.px, pxDec(a))}　数量 ${nf(prev.qty, 6)} ${a}\n成交额 ${nf(prev.notional, 2)} USDT`;
-    if (perp) t += `\n杠杆 ${prev.leverage}x　保证金 ${nf(prev.margin, 2)} USDT\n预估强平价 ${nf(prev.liq, pxDec(a))}（约反向 ${prev.move_pct}%）`;
+    if (perp) t += `\n${prev.mm === "cross" ? "全仓" : "逐仓"} ${prev.leverage}x　保证金 ${nf(prev.margin, 2)} USDT\n预估强平价 ${nf(prev.liq, pxDec(a))}（约反向 ${prev.move_pct}%）`;
     t += `\n手续费 ${nf(prev.fee, 4)} USDT（${prev.rests ? "成交时按限价 0.02%" : "0.05%"}）`;
     if (prev.tp || prev.sl) t += `\n止盈 ${prev.tp ? nf(prev.tp, pxDec(a)) : "--"}　止损 ${prev.sl ? nf(prev.sl, pxDec(a)) : "--"}`;
     if (perp && prev.leverage > 20) t += `\n⚠ 高杠杆，很小的反向波动就会强平。`;
@@ -558,7 +840,7 @@ function renderBottom(force) {
   if (!root) return;
   const t = ui.btab;
   $("#tr-bt").innerHTML = [["ord", `委托(${book.orders.length})`], ["pos", `仓位(${book.positions.length})`], ["his", "历史成交"], ["ast", "资产"]].map(([k, l]) => `<button type="button" data-bt="${k}" class="${t === k ? "on" : ""}">${l}</button>`).join("");
-  const key = t + "|" + book.orders.map(o => o.id).join(",") + "|" + book.positions.map(p => p.id + ":" + p.qty + ":" + p.tp + ":" + p.sl).join(",") + "|" + book.history.length + ":" + ((book.history[0] || {}).id || 0);
+  const key = t + "|" + book.orders.map(o => o.id).join(",") + "|" + book.positions.map(p => p.id + ":" + p.qty + ":" + p.tp + ":" + p.sl + ":" + p.margin + ":" + p.mm).join(",") + "|" + book.history.length + ":" + ((book.history[0] || {}).id || 0);
   const box = $("#tr-bottom");
   if (force || key !== bottomKey) { bottomKey = key; box.innerHTML = bottomHtml(t); drawChart(); }
   patchBottom();
@@ -573,12 +855,13 @@ function bottomHtml(t) {
   }
   if (t === "pos") {
     if (!book.positions.length) return empty("暂无持仓", "起始虚拟本金 10,000 USDT，只存在这台手机上");
-    return book.positions.map(p => { const spot = p.kind === "spot"; return `<div class="tr-card" data-pid="${esc(p.id)}"><div class="hd"><b>${esc(p.asset)} ${spot ? "现货" : (p.side === "long" ? "多 " : "空 ") + p.leverage + "x"}</b><b data-f="pnl">--</b></div>
-      <div class="g"><div><span class="l">收益率</span><span data-f="roe">--</span></div><div><span class="l">${spot ? "成本" : "保证金"}(USDT)</span>${nf(spot ? p.qty * p.entry : p.margin, 2)}</div>
-      <div><span class="l">数量</span>${nf(p.qty, 6)} ${esc(p.asset)}</div><div><span class="l">开仓均价</span>${nf(p.entry, pxDec(p.asset))}</div>
-      <div><span class="l">标记价</span><span data-f="mark">--</span></div><div><span class="l">${spot ? "止盈/止损" : "强平价"}</span>${spot ? "--" : nf(p.liq, pxDec(p.asset))}</div>
+    return book.positions.map(p => { const spot = p.kind === "spot", cross = !spot && S.isCross(p);
+      return `<div class="tr-card" data-pid="${esc(p.id)}"><div class="hd"><b>${esc(p.asset)} ${spot ? "现货" : (p.side === "long" ? "多 " : "空 ") + p.leverage + "x"}</b> ${spot ? "" : `<span class="tr-tag">${cross ? "全仓" : "逐仓"}</span>`}<b data-f="pnl">--</b></div>
+      <div class="g"><div><span class="l">收益率</span><span data-f="roe">--</span></div><div><span class="l">${spot ? "成本" : "保证金"}(USDT)</span><span data-f="margin">${nf(spot ? p.qty * p.entry : p.margin, 2)}</span></div>
+      <div><span class="l">数量</span>${fmtLot(p.asset, p.qty) || nf(p.qty, lotDec(p.asset))} ${esc(p.asset)}</div><div><span class="l">开仓均价</span>${nf(p.entry, pxDec(p.asset))}</div>
+      <div><span class="l">标记价</span><span data-f="mark">--</span></div><div><span class="l">${spot ? "止盈/止损" : "强平价"}</span>${spot ? "--" : `<span data-f="liq">${p.liq ? nf(p.liq, pxDec(p.asset)) : "--"}</span>`}</div>
       ${spot ? "" : `<div style="grid-column:1/3"><span class="l">止盈 / 止损</span>${p.tp ? nf(p.tp, pxDec(p.asset)) : "--"} / ${p.sl ? nf(p.sl, pxDec(p.asset)) : "--"}</div>`}</div>
-      <div class="tr-acts"><button type="button" class="r" data-close="${esc(p.id)}">市价平仓</button><button type="button" data-part="${esc(p.id)}">部分平仓</button>${spot ? "" : `<button type="button" data-tpsl="${esc(p.id)}">止盈止损</button>`}</div></div>`; }).join("");
+      <div class="tr-acts"><button type="button" class="r" data-close="${esc(p.id)}">市价平仓</button><button type="button" data-part="${esc(p.id)}">部分平仓</button>${spot ? "" : `<button type="button" data-tpsl="${esc(p.id)}">止盈止损</button>`}${!spot && !cross ? `<button type="button" data-adj="${esc(p.id)}">调整保证金</button>` : ""}</div></div>`; }).join("");
   }
   if (t === "his") {
     if (!book.history.length) return empty("还没有成交");
@@ -595,6 +878,8 @@ function patchBottom() {
   if (t === "pos") box.querySelectorAll("[data-pid]").forEach(c => {
     const p = book.positions.find(x => x.id === c.dataset.pid); if (!p) return; const v = posView(p), q = s => c.querySelector('[data-f="' + s + '"]');
     q("pnl").textContent = signed(v.pnl) + " USDT"; q("pnl").className = cls(v.pnl); q("roe").textContent = signed(v.roe) + "%"; q("roe").className = cls(v.roe); q("mark").textContent = nf(v.m, pxDec(p.asset));
+    if (q("margin") && p.kind !== "spot") q("margin").textContent = nf(p.margin, 2);
+    if (q("liq") && p.kind !== "spot") { const liq = S.liqOf(book, p, px.prices); q("liq").textContent = liq > 0 ? nf(liq, pxDec(p.asset)) : "--"; }
   });
   if (t === "ast") {
     const eq = S.equity(book, px.prices), up = book.positions.reduce((s, p) => s + posView(p).pnl, 0), q = i => $("#" + i);
@@ -603,5 +888,5 @@ function patchBottom() {
   }
 }
 
-window.QPTrade = { levels: chartLevels, show, hide, redraw: () => { if (root) { drawChart(); renderAll(); } } };
+window.QPTrade = { levels: chartLevels, show, hide, redraw: () => { if (root) { requestChart(); renderAll(); } }, chartVis: () => vis, chartOff: () => off, pinch: chartPinch, pan: chartPan, resetView: resetChartView, qtyState: () => ({ qty: ui.qty, unit: ui.unit, display: ($("#o-qty") || {}).value || "", pct: ui.pct, lot: lotOf(ui.asset) }), mm: () => S.getMarginMode(book, ui.asset) };
 })();
