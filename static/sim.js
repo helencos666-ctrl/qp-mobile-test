@@ -183,13 +183,21 @@
     const mm = (order.mm === "cross" || order.mm === "isolated") ? order.mm : getMarginMode(book, asset);
     if (pairBusy(book, asset) && getMarginMode(book, asset) !== mm) return { ok: false, error: "mode_locked" };
     const fake = { id: "__new", kind: "perp", mm, asset, side, qty: r(qty), entry: px, margin, leverage: lev };
-    let liq;
-    if (mm === "cross") {
-      const b = clone(book);
-      b.cash = r(book.cash - margin);
+    const b = clone(book);
+    b.cash = r(book.cash - margin);
+    const found = (b.positions || []).find(p => p.kind === "perp" && p.asset === asset && p.side === side && (p.mm || "isolated") === mm);
+    let liqPos = fake;
+    if (found) {
+      const tot = found.qty * found.entry + qty * px;
+      found.qty = r(found.qty + qty, 12);
+      found.entry = found.qty ? r(tot / found.qty) : px;
+      found.margin = r((found.margin || 0) + margin, 8);
+      found.leverage = found.margin ? r((found.qty * found.entry) / found.margin, 4) : lev;
+      liqPos = found;
+    } else {
       b.positions = (b.positions || []).concat([fake]);
-      liq = crossLiqPrice(b, fake, prices);
-    } else liq = isolatedLiqPrice(fake);
+    }
+    const liq = mm === "cross" ? crossLiqPrice(b, liqPos, prices) : isolatedLiqPrice(liqPos);
     const move = (liq && px) ? r(Math.abs(liq / px - 1) * 100, 2) : liqMovePct(lev);
     const dir = side === "long" ? "下跌" : "上涨";
     let warning = (mm === "cross" ? "全仓" : "逐仓") + " " + lev + "倍" + (side === "long" ? "做多" : "做空") + "：价格约" + dir + " " + move + "% 将触发模拟强平，预估强平价 " + liq;
@@ -223,9 +231,22 @@
     const lev = o.leverage, margin = r(notional / lev, 8);
     const mm = (o.mm === "cross" || o.mm === "isolated") ? o.mm : getMarginMode(b, o.asset);
     b.cash = r(b.cash - margin - fee);
-    const pos = { id: "P" + b.seq, kind: "perp", mm, asset: o.asset, side: o.side, qty: r(o.qty, 12), entry: px, leverage: lev, margin,
-      tp: o.tp || null, sl: o.sl || null, opened: now };
-    b.positions.push(pos);
+    const found = (b.positions || []).find(p => p.kind === "perp" && p.asset === o.asset && p.side === o.side && (p.mm || "isolated") === mm);
+    let pos = found;
+    if (found) {
+      // 同品种+同方向+同保证金模式：合并为一笔（数量相加，开仓价按数量加权，保证金相加，重算强平价）
+      const tot = found.qty * found.entry + notional;
+      found.qty = r(found.qty + o.qty, 12);
+      found.entry = found.qty ? r(tot / found.qty) : px;
+      found.margin = r((found.margin || 0) + margin, 8);
+      found.leverage = found.margin ? r((found.qty * found.entry) / found.margin, 4) : lev;
+      if (o.tp) found.tp = o.tp;
+      if (o.sl) found.sl = o.sl;
+    } else {
+      pos = { id: "P" + b.seq, kind: "perp", mm, asset: o.asset, side: o.side, qty: r(o.qty, 12), entry: px, leverage: lev, margin,
+        tp: o.tp || null, sl: o.sl || null, opened: now };
+      b.positions.push(pos);
+    }
     pos.liq = liqOf(b, pos, null) || isolatedLiqPrice(pos);
     b.marginModes = Object.assign({}, b.marginModes || {});
     b.marginModes[o.asset] = mm;
@@ -459,15 +480,28 @@
     if (!Array.isArray(b.orders)) b.orders = [];
     if (!Array.isArray(b.history)) b.history = [];
     if (!b.marginModes || typeof b.marginModes !== "object") b.marginModes = {};
+    const keep = [];
+    const seen = {};
     b.positions.forEach(p => {
       if (p.tp === undefined) p.tp = null;
       if (p.sl === undefined) p.sl = null;
-      if (isPerp(p)) {
-        if (p.mm !== "cross") p.mm = "isolated";
-        if (!b.marginModes[p.asset]) b.marginModes[p.asset] = p.mm;
-        if (p.mm === "isolated") p.liq = isolatedLiqPrice(p);
-      }
+      if (!isPerp(p)) { keep.push(p); return; }
+      if (p.mm !== "cross") p.mm = "isolated";
+      if (!b.marginModes[p.asset]) b.marginModes[p.asset] = p.mm;
+      const k = p.asset + "|" + p.side + "|" + p.mm;
+      if (!seen[k]) { seen[k] = p; keep.push(p); return; }
+      const f = seen[k];
+      const tot = f.qty * f.entry + p.qty * p.entry;
+      f.qty = r(f.qty + p.qty, 12);
+      f.entry = f.qty ? r(tot / f.qty) : f.entry;
+      f.margin = r((f.margin || 0) + (p.margin || 0), 8);
+      f.leverage = f.margin ? r((f.qty * f.entry) / f.margin, 4) : f.leverage;
+      if (!f.tp && p.tp) f.tp = p.tp;
+      if (!f.sl && p.sl) f.sl = p.sl;
+      if (p.opened && (!f.opened || p.opened < f.opened)) f.opened = p.opened;
     });
+    b.positions = keep;
+    b.positions.forEach(p => { if (isPerp(p) && p.mm === "isolated") p.liq = isolatedLiqPrice(p); });
     b.orders.forEach(o => { if (o.mode === "perp" && o.mm !== "cross") o.mm = "isolated"; });
     b.v = 3; b.label = LABEL; if (!b.seq) b.seq = b.history.length + b.positions.length + 1; if (!b.seen) b.seen = 0;
     return b;

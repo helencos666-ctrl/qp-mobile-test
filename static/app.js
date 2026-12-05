@@ -39,24 +39,33 @@ function stopMarks(){ if(marksTimer){clearInterval(marksTimer);marksTimer=null;}
 
 
 /* ---------- 首页：情绪仪表 + 多交易所持仓（各家免费公开接口，仅供参考） ---------- */
-let senti=null, multi=null, sentiAt=0, oiCoin=localStorage.getItem("qp_oi_coin")||"BTC";
+let senti=null, multi=null, liqs=null, callers=null, sentiAt=0, callersAt=0, oiCoin=localStorage.getItem("qp_oi_coin")||"BTC", callerFilter=localStorage.getItem("qp_caller")||"ALL";
 async function pullSenti(){
  const tok=localStorage.getItem(KEY); if(!tok||document.hidden||Date.now()-sentiAt<45000)return; sentiAt=Date.now();
  const H={headers:{Authorization:"Bearer "+tok}};
- try{ const [a,b]=await Promise.all([fetch("/api/m/sentiment",H),fetch("/api/m/multi",H)]);
-  if(a.ok)senti=await a.json(); if(b.ok)multi=await b.json();
+ try{ const [a,b,c]=await Promise.all([fetch("/api/m/sentiment",H),fetch("/api/m/multi",H),fetch("/api/m/liqs",H)]);
+  if(a.ok)senti=await a.json(); if(b.ok)multi=await b.json(); if(c.ok)liqs=await c.json();
   paintSenti(); }catch(e){}
+}
+async function pullCallers(){
+ const tok=localStorage.getItem(KEY); if(!tok||document.hidden||Date.now()-callersAt<60000)return; callersAt=Date.now();
+ try{ const r=await fetch("/api/m/callers",{headers:{Authorization:"Bearer "+tok}}); if(r.ok){callers=await r.json(); paintFeed();} }catch(e){}
 }
 function paintSenti(){ if(tab!=="home")return; const b=document.getElementById("senti-box"); if(b&&snap)b.innerHTML=sentiHtml(snap); }
 const lastOf=a=>a&&a.length?a[a.length-1][1]:null;
 const PAL={binance:"#f3ba2f",okx:"#e8e8ea",bybit:"#f7a600",bitget:"#1fb6c1",gate:"#3b6cff",htx:"#4aa3ff",kucoin:"#23af91",deribit:"#12c2e9"};
 const FNG_SEG=[["#e5484d",0,25],["#f08a3c",25,45],["#f2c94c",45,55],["#9ccc4a",55,75],["#27d17f",75,100]];
 function arcPath(cx,cy,r,a0,a1){ const p=a=>[cx+r*Math.cos(a*Math.PI/180),cy+r*Math.sin(a*Math.PI/180)]; const [x0,y0]=p(a0),[x1,y1]=p(a1); return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`; }
+function fngLab(s){ return {"extreme fear":"极度恐慌","fear":"恐慌","neutral":"中性","greed":"贪婪","extreme greed":"极度贪婪"}[String(s||"").toLowerCase()]||s||""; }
 function fngGauge(){
  const f=senti&&senti.fng;
- if(!f)return `<div class="card fng"><div class="fng-t">恐慌 / 贪婪指数</div><div class="mut small">${senti?"暂无数据":"加载中…"}</div></div>`;
+ const extras=(senti&&senti.fng_sources||[]).filter(x=>x.id!=="alternative");
+ const chips=extras.map(x=>{ if(x.value==null) return `<div class="fng-chip mut"><b>${esc(x.name)}</b><span>—</span></div>`;
+  const col=(FNG_SEG.find(s=>x.value<=s[2])||FNG_SEG[4])[0];
+  return `<div class="fng-chip"><b>${esc(x.name)}</b><span style="color:${col}">${x.value} ${esc(fngLab(x.label))}</span></div>`; }).join("");
+ if(!f)return `<div class="card fng"><div class="fng-t">恐慌 / 贪婪指数</div><div class="mut small">${senti?"暂无数据":"加载中…"}</div>${chips?`<div class="fng-chips">${chips}</div>`:""}</div>`;
  const v=Math.max(0,Math.min(100,f.value)), ang=180+v*1.8, col=(FNG_SEG.find(s=>v<=s[2])||FNG_SEG[4])[0];
- const L={"Extreme Fear":"极度恐慌","Fear":"恐慌","Neutral":"中性","Greed":"贪婪","Extreme Greed":"极度贪婪"}[f.label]||f.label;
+ const L=fngLab(f.label);
  const nx=150+86*Math.cos(ang*Math.PI/180), ny=148+86*Math.sin(ang*Math.PI/180);
  const segs=FNG_SEG.map(s=>`<path d="${arcPath(150,148,108,180+s[1]*1.8+(s[1]?1.2:0),180+s[2]*1.8-1.2)}" stroke="${s[0]}" stroke-width="26" fill="none"/>`).join("");
  return `<div class="card fng"><div class="fng-t">恐慌 / 贪婪指数</div>
@@ -65,7 +74,7 @@ function fngGauge(){
   <text x="28" y="164" class="fng-e" fill="#e5484d">0</text><text x="272" y="164" text-anchor="end" class="fng-e" fill="#27d17f">100</text></svg>
  <div class="fng-mid"><div class="fng-num" style="color:${col}">${v}</div></div></div>
  <div class="fng-lab" style="color:${col}">${esc(L)}</div>
- <div class="fng-src mut">昨日 ${f.prev==null?"--":f.prev} · 仅供参考 · alternative.me</div></div>`; }
+ <div class="fng-src mut">昨日 ${f.prev==null?"--":f.prev} · alternative.me · 仅供参考</div>${chips?`<div class="fng-chips">${chips}</div>`:""}</div>`; }
 /* 圆环：frac 0~1；split=[a,b] 两段（多/空）；中心大字 */
 function ring(o){ const R=34,C=2*Math.PI*R; let arcs="";
  if(o.split){ const [a,b]=o.split, t=(a+b)||1, la=a/t*C, lb=b/t*C; arcs=`<circle cx="50" cy="50" r="${R}" class="rg-bg"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:var(--up);stroke-dasharray:${la.toFixed(1)} ${(C-la).toFixed(1)}"/><circle cx="50" cy="50" r="${R}" class="rg-a" style="stroke:var(--dn);stroke-dasharray:${lb.toFixed(1)} ${(C-lb).toFixed(1)};stroke-dashoffset:${(-la).toFixed(1)}"/>`; }
@@ -89,21 +98,53 @@ function oiList(M){
   <div class="oi-h"><span></span><span class="nm">交易所</span><span class="vl">OI(USD)</span><span class="sh">占比</span><span class="ch">24h</span></div>
   <div class="oi-list">${rows}</div>
   <div class="mut small" style="margin-top:6px">${M.n_ok}/${M.n_all} 家取到数据（失败显示 —）。USDT 本位+币本位合计；24h 变化只含有历史接口的 ${M.chg_n} 家（Binance/OKX/Bybit），其余 —。Bybit 按单边计，避免重复计算。</div></div>`; }
+function money(x){ if(x==null||x==="")return "—"; const a=Math.abs(x); return a>=1e9?"$"+n(x/1e9,2)+"B":a>=1e6?"$"+n(x/1e6,2)+"M":a>=1e3?"$"+n(x/1e3,0)+"K":"$"+n(x,0); }
+function liqCard(){
+ const L=liqs, u=money;
+ if(!L) return `<div class="card liq-card"><div class="oi-ct">可见爆仓金额</div><div class="mut small">加载中… · 仅供参考</div></div>`;
+ const w=L.windows||{}, coin=oiCoin;
+ const cell=(win,side)=>{ const W=w[win]; if(!W)return "—"; const c=(W.coins&&W.coins[coin]&&W.coins[coin].total)||{}; const v=c[side]; if(v==null)return "—"; return u(v); };
+ const tot=(win)=>{ const W=w[win], c=W&&W.coins&&W.coins[coin]&&W.coins[coin].total; if(!c)return "—"; return u((c.long_usd||0)+(c.short_usd||0)); };
+ const all=(win)=>{ const W=w[win], c=W&&W.coins&&W.coins.ALL&&W.coins.ALL.total; if(!c)return "—"; return u((c.long_usd||0)+(c.short_usd||0)); };
+ const cov=L.coverage_note||"统计中";
+ const covStart=L.coverage_start?new Date(L.coverage_start*1000+9*3600e3).toISOString().replace("T"," ").slice(5,16)+" KST":"—";
+ const streams=L.streams||{};
+ const st=Object.keys(streams).map(k=>`${k}${streams[k]==="ok"?"":(" "+(streams[k]==="stale"?"延迟":"未接"))}`).join(" · ");
+ const exs=["binance","okx","bybit","gate"];
+ const exRows=exs.map(ex=>{
+   const W=w["1h"], c=W&&W.coins&&W.coins[coin]&&W.coins[coin].exchanges&&W.coins[coin].exchanges[ex];
+   const rest=((L.rest_fallback||{})[coin]||{}), fb=ex==="okx"?rest.okx:ex==="gate"?rest.gate:null;
+   if(c) return `<div class="liq-ex"><span class="nm">${esc(ex)}</span><span class="dn">多 ${u(c.long_usd)}</span><span class="up">空 ${u(c.short_usd)}</span></div>`;
+   if(fb&&(fb.long_usd||fb.short_usd)) return `<div class="liq-ex"><span class="nm">${esc(ex)} <i>REST 兜底</i></span><span class="dn">多 ${u(fb.long_usd)}</span><span class="up">空 ${u(fb.short_usd)}</span></div>`;
+   return `<div class="liq-ex mut"><span class="nm">${esc(ex)}</span><span>—</span></div>`;
+ }).join("");
+ return `<div class="card liq-card"><div class="oi-ct">可见爆仓金额（${esc(coin)}） <span class="tag warn">仅供参考</span></div>
+  <div class="mut small">${esc(cov)} · 覆盖起点 ${esc(covStart)} · ${esc(st)}</div>
+  <div class="liq-tbl"><div class="liq-h"><span></span><span>1小时${(w["1h"]&&w["1h"].note)?`<i>${esc(w["1h"].note)}</i>`:""}</span><span>4小时${(w["4h"]&&w["4h"].note)?`<i>${esc(w["4h"].note)}</i>`:""}</span><span>24小时${(w["24h"]&&w["24h"].note)?`<i>${esc(w["24h"].note)}</i>`:""}</span></div>
+   <div class="liq-r"><span class="dn">多头</span><span>${cell("1h","long_usd")}</span><span>${cell("4h","long_usd")}</span><span>${cell("24h","long_usd")}</span></div>
+   <div class="liq-r"><span class="up">空头</span><span>${cell("1h","short_usd")}</span><span>${cell("4h","short_usd")}</span><span>${cell("24h","short_usd")}</span></div>
+   <div class="liq-r"><span>合计</span><span>${tot("1h")}</span><span>${tot("4h")}</span><span>${tot("24h")}</span></div></div>
+  <div class="mut small" style="margin-top:6px">全市场可见合计（已接流） 1h ${all("1h")} · 4h ${all("4h")} · 24h ${all("24h")}</div>
+  <div class="liq-exs">${exRows}</div>
+  <div class="mut small">Binance 每秒每品种只推最新一笔，为可见下限，不是全网。Render 休眠会造成缺口。窗口不足时显示「统计中/数据不足」。OKX/Gate REST 仅作兜底。</div></div>`; }
 function sentiHtml(d){
  const M=multi&&multi.coins&&multi.coins[oiCoin], ex=(multi&&multi.exchanges)||[], W=((d.feed&&d.feed.wv&&d.feed.wv.agg)||{})[oiCoin]||{}, S=(senti&&senti.coins&&senti.coins[oiCoin])||{};
  const u=x=>x>=1e9?"$"+n(x/1e9,2)+"B":x>=1e6?"$"+n(x/1e6,0)+"M":"$"+n(x/1e3,0)+"K";
- let h=`<div class="hero-row">${fngGauge()}${oiHero(M)}</div>`+oiList(M);
+ let h=`<div class="hero-row">${fngGauge()}${oiHero(M)}</div>`+oiList(M)+liqCard();
  if(M){
   // ring gauges
   const fr=M.funding_avg==null?null:M.funding_avg*100, chg=M.chg_all;
-  const liqO=S.liq||{long_usd:0,short_usd:0}, lg=M.liq_gate||{long_usd:0,short_usd:0}, lL=liqO.long_usd+lg.long_usd, lS=liqO.short_usd+lg.short_usd;
+  const liqO=S.liq||{long_usd:0,short_usd:0}, lg=M.liq_gate||{long_usd:0,short_usd:0};
+  const w24=liqs&&liqs.windows&&liqs.windows["24h"]&&liqs.windows["24h"].coins&&liqs.windows["24h"].coins[oiCoin];
+  const lL=(w24&&w24.total&&(w24.total.long_usd||w24.total.short_usd))?w24.total.long_usd:(liqO.long_usd+lg.long_usd);
+  const lS=(w24&&w24.total&&(w24.total.long_usd||w24.total.short_usd))?w24.total.short_usd:(liqO.short_usd+lg.short_usd);
   const rings=[
    ring({label:"资金费率(8h 均值)",num:fr==null?"--":(fr>0?"+":"")+n(fr,4)+"%",frac:fr==null?0:Math.abs(fr)/0.05,color:fr==null?"#555":fr>=0?"var(--up)":"var(--dn)",note:"按 OI 加权 · "+M.n_ok+"家"}),
    ring({label:"OI 24h 变化",num:chg==null?"--":(chg>0?"+":"")+n(chg,1)+"%",frac:chg==null?0:Math.abs(chg)/30,color:chg==null?"#555":chg>=0?"var(--up)":"var(--dn)",note:M.chg_n+" 家合计"}),
    ring({label:"多空账户比",num:M.acc_avg==null?"--":n(M.acc_avg,0)+"%",sub:M.acc_avg==null?"":"多头",split:M.acc_avg==null?null:[M.acc_avg,100-M.acc_avg],note:"等权平均 · "+M.acc_n+" 家"}),
    ring({label:"大户持仓多空",num:M.top_avg==null?"--":n(M.top_avg,0)+"%",sub:M.top_avg==null?"":"多头",split:M.top_avg==null?null:[M.top_avg,100-M.top_avg],note:"Binance/OKX 大户"}),
    ring({label:"追踪鲸鱼多头占",num:W.long_pct==null?"--":n(W.long_pct,0)+"%",sub:W.long_pct==null?"":"多头",split:W.long_pct==null?null:[W.long_pct,100-W.long_pct],note:"Hyperliquid "+((W.n_long||0)+(W.n_short||0))+" 个地址"}),
-   ring({label:"可见爆仓 多/空",num:(lL+lS)?u(lL+lS):"--",sub:(lL+lS)?"多"+n(lL/(lL+lS)*100,0)+"%":"",split:(lL+lS)?[lS,lL]:null,note:"Gate 24h + OKX 可见"})];
+   ring({label:"可见爆仓 多/空",num:(lL+lS)?u(lL+lS):"--",sub:(lL+lS)?"多"+n(lL/(lL+lS)*100,0)+"%":"",split:(lL+lS)?[lS,lL]:null,note:(w24&&w24.total)?"可见爆仓 24h 下限":"Gate 24h + OKX 可见"})];
   h+=`<div class="sec" style="margin:14px 0 8px">${oiCoin} 指标仪表</div><div class="card"><div class="rgs">${rings.join("")}</div>
   <div class="mut small" style="margin-top:8px">圆环：多头 <b class="up">绿</b> / 空头 <b class="dn">红</b>（可在「我的」切换颜色方向）。爆仓圆环：红 = 多头被强平、绿 = 空头被强平，中心为合计金额；Binance / Bybit / Bitget 没有公开爆仓接口，未计入。</div></div>`;
   // per-exchange ratios
@@ -168,44 +209,93 @@ function rank(d){const r=d.rank,g=r.gate,p=Math.min(100,g.elapsed/g.days*100),v2
 
 /* ---------- 大户 / 喊单 ---------- */
 let ratio=null, feedUI={coin:"ALL",act:"ALL",open:false};
-async function pullRatio(){ const tok=localStorage.getItem(KEY); if(!tok)return; try{ const r=await fetch("/api/m/ratio",{headers:{Authorization:"Bearer "+tok}}); if(r.ok){ratio=await r.json(); if(tab==="feed"){const y=view.scrollTop;view.innerHTML=feed(snap);view.scrollTop=y;bindFeed();}} }catch(e){} }
+async function pullRatio(){ const tok=localStorage.getItem(KEY); if(!tok)return; try{ const r=await fetch("/api/m/ratio",{headers:{Authorization:"Bearer "+tok}}); if(r.ok){ratio=await r.json(); paintFeed();} }catch(e){} }
+function paintFeed(){ if(tab!=="feed"||!snap)return; const b=document.getElementById("feed-box"); if(b){ b.innerHTML=feedBody(snap); bindFeed(); } else { const y=view.scrollTop; view.innerHTML=feed(snap); view.scrollTop=y; bindFeed(); } }
 const usd=x=>{x=Math.abs(x);return x>=1e9?"$"+n(x/1e9,2)+"B":x>=1e6?"$"+n(x/1e6,1)+"M":x>=1e3?"$"+n(x/1e3,0)+"K":"$"+n(x,0);};
-function lsBar(longPct,l,s){ if(longPct==null)return `<div class="mut small">暂无</div>`; const sp=100-longPct;
- return `<div class="lsbar"><i class="l" style="width:${longPct}%"></i><i class="s" style="width:${sp}%"></i></div><div class="row" style="border:0;padding:2px 0"><span class="up small">多 ${n(longPct,1)}%${l!=null?" · "+usd(l):""}</span><span class="dn small">${n(sp,1)}%${s!=null?" · "+usd(s):""} 空</span></div>`; }
-function trendSpark(rows){ if(!rows||rows.length<2)return ""; return spark(rows.map(r=>r[1]),"#8896a5"); }
-function ratioBlock(c){ const R=ratio&&ratio.coins&&ratio.coins[c]; if(!R)return `<div class="mut small">全市场多空比：${ratio?"暂无数据":"加载中…"}</div>`;
- const last=a=>a&&a.length?a[a.length-1][1]:null, pct=x=>x==null?null:x/(1+x)*100, tm=a=>a&&a.length?new Date(a[a.length-1][0]+9*3600e3).toISOString().slice(11,16):"";
- const acc=last(R.account), tp=last(R.top_pos), ta=last(R.top_acc);
- return `<div class="mut small" style="margin-top:6px">全市场多空比（OKX 公开 rubik，${tm(R.account||R.top_pos)} KST，近 12 小时）</div>
- <div class="row" style="border:0;padding:3px 0"><span class="small">账户多空比</span><b>${acc==null?"--":n(acc,2)} <span class="mut small">多头占 ${acc==null?"--":n(pct(acc),0)}%</span></b></div>${trendSpark(R.account)}
- <div class="row" style="border:0;padding:3px 0"><span class="small">大户持仓多空比</span><b>${tp==null?"--":n(tp,2)} <span class="mut small">多头占 ${tp==null?"--":n(pct(tp),0)}%</span></b></div>${trendSpark(R.top_pos)}
- <div class="row" style="border:0;padding:3px 0"><span class="small">大户账户多空比</span><b>${ta==null?"--":n(ta,2)}</b></div>`; }
+function miniSpark(rows,color){ if(!rows||rows.length<2)return ""; const v=rows.map(r=>Array.isArray(r)?r[1]:r); const lo=Math.min(...v),hi=Math.max(...v),r=(hi-lo)||1,W=72,H=24;
+ const pts=v.map((y,i)=>(i*W/(v.length-1)).toFixed(1)+","+(H-2-(y-lo)/r*(H-4)).toFixed(1)).join(" ");
+ return `<svg class="mini-spark" viewBox="0 0 ${W} ${H}" width="72" height="24" preserveAspectRatio="none"><polyline fill="none" stroke="${color||"#8896a5"}" stroke-width="1.5" points="${pts}"/></svg>`; }
+function tinyRing(pct, col){ const R=16,C=2*Math.PI*R, fr=Math.max(0,Math.min(100,pct||0))/100;
+ return `<svg class="tiny-ring" viewBox="0 0 44 44"><g transform="rotate(-90 22 22)"><circle cx="22" cy="22" r="${R}" fill="none" stroke="#222c37" stroke-width="6"/><circle cx="22" cy="22" r="${R}" fill="none" stroke="${col}" stroke-width="6" stroke-dasharray="${(fr*C).toFixed(1)} ${C.toFixed(1)}"/></g><text x="22" y="25" text-anchor="middle" style="font-size:11px;font-weight:800;fill:#fff">${pct==null?"--":n(pct,0)}</text></svg>`; }
+function whaleCard(c, wv){
+ const a=wv.agg[c]||{}, lp=a.long_pct, sp=lp==null?null:100-lp;
+ const R=ratio&&ratio.coins&&ratio.coins[c], last=a=>a&&a.length?a[a.length-1][1]:null, pct=x=>x==null?null:x/(1+x)*100;
+ const acc=R&&last(R.account), tp=R&&last(R.top_pos), ta=R&&last(R.top_acc);
+ const chip=(lab,val,rows,isPct)=>{ const p=isPct?val:pct(val); return `<div class="rchip"><div class="rchip-t">${tinyRing(p, p==null?"#555":"#27d17f")}${miniSpark(rows)}</div><div class="rchip-l">${esc(lab)}</div><div class="rchip-v">${val==null?"--":(isPct?n(val,1)+"%":n(val,2))}${isPct?"": (p==null?"":" · 多"+n(p,0)+"%")}</div></div>`; };
+ const wr=(pct)=>{ const R=16,C=2*Math.PI*R, fr=Math.max(0,Math.min(100,pct||0))/100;
+  return `<svg class="wv-ring" viewBox="0 0 44 44"><g transform="rotate(-90 22 22)"><circle cx="22" cy="22" r="${R}" fill="none" stroke="#222c37" stroke-width="6"/><circle cx="22" cy="22" r="${R}" fill="none" stroke="#27d17f" stroke-width="6" stroke-dasharray="${(fr*C).toFixed(1)} ${C.toFixed(1)}"/></g><text x="22" y="26" text-anchor="middle" style="font-size:12px;font-weight:800;fill:#fff">${pct==null?"--":n(pct,0)}</text></svg>`; };
+ return `<div class="card wv-card"><div class="wv-hd"><b>${c}</b><span class="tag warn">未经核实</span></div>
+  <div class="wv-main">${wr(lp)}
+   <div class="wv-nums"><div class="up">多 ${lp==null?"--":n(lp,1)+"%"} · ${a.long_usd!=null?usd(a.long_usd):"—"}</div>
+    <div class="dn">空 ${sp==null?"--":n(sp,1)+"%"} · ${a.short_usd!=null?usd(a.short_usd):"—"}</div>
+    <div class="mut small">${a.n_long||0}多 / ${a.n_short||0}空 · ${wv.whales.length} 个地址</div></div></div>
+  <div class="rchips">${chip("账户多空",acc,R&&R.account)}${chip("大户持仓",tp,R&&R.top_pos)}${chip("大户账户",ta,R&&R.top_acc)}</div></div>`; }
 function ago(ts,now){ const m=Math.max(0,Math.round((now-ts)/60)); return m<60?m+" 分钟前":m<1440?Math.round(m/60)+" 小时前":Math.round(m/1440)+" 天前"; }
-function feed(d){const f=d.feed,wv=f.wv||{agg:{},whales:[],clusters:[],timeline:[]};
+function signedUsd(x){ if(x==null)return "—"; const t=(x<0?"-":(x>0?"+":""))+usd(x); return t; }
+function feed(d){ return `<div id="feed-box">${feedBody(d)}</div>`; }
+function feedBody(d){
+ const f=d.feed,wv=f.wv||{agg:{},whales:[],clusters:[],timeline:[]};
  const now=d.server_time||Math.floor(Date.now()/1000), asof=wv.as_of?new Date(wv.as_of*1000+9*3600e3).toISOString().replace("T"," ").slice(5,16):"--";
- const card=c=>{const a=wv.agg[c]||{};return `<div class="card"><h3>${c} 大户多空比 <span class="tag warn">未经核实</span></h3>${lsBar(a.long_pct,a.long_usd,a.short_usd)}
-  <div class="mut small">${a.n_long||0} 个大户持多 · ${a.n_short||0} 个持空（追踪的 ${wv.whales.length} 个 Hyperliquid 地址，按持仓名义金额）</div>${ratioBlock(c)}</div>`;};
+ const moves=(wv.timeline||[]).slice(0,8);
+ const people=(callers&&callers.people)||[], board=(callers&&callers.board)||[];
+ const fallbackKol=()=>{
+   const open=(f.kol&&f.kol.open)||[], closed=(f.kol&&f.kol.closed)||[];
+   const calls=open.concat(closed).map(k=>{ const pct=k.pnl_pct!=null?k.pnl_pct:k.pnl, notion=k.notional||100;
+     return {...k, person:"熬鹰", person_id:"aoying", status:k.status_cn||(k.status==="open"?"持仓":"已平"), pnl_pct:pct,
+       pnl_usd:k.pnl_usd!=null?k.pnl_usd:(pct==null?null:Math.round(notion*pct)/100), opened:(k.opened||"").replace("T"," ")}; });
+   const done=calls.filter(c=>c.status!=="持仓"&&c.pnl_pct!=null), wins=done.filter(c=>c.pnl_pct>0).length;
+   const st={n:calls.length,n_closed:done.length,wins,win_rate:done.length?+(wins/done.length*100).toFixed(1):null,pnl_usd:Math.round(done.reduce((s,c)=>s+(c.pnl_usd||0),0)*100)/100,assumption:"每单按 100 USDT 名义、按公开价估算"};
+   return [{id:"aoying",name:"熬鹰",kind:"x",attr:"纸面估算、未核实",label:"纸面估算、未核实",stats:st,calls}];
+ };
+ const list=people.length?people:fallbackKol();
+ const filt=callerFilter;
+ const shown=filt==="ALL"?list:list.filter(p=>p.id===filt);
+ let h=`<div class="mut small" style="margin:0 2px 8px">公开链上与公开帖的纸面观察，未经核实，不是建议。大户时间 ${asof} KST</div>`;
+ h+=`<div class="sec">大户</div><div class="wv-row">${whaleCard("BTC",wv)}${whaleCard("ETH",wv)}</div>`;
+ h+=`<div class="card wv-moves"><div class="oi-ct">最近大户动作</div>${moves.map(x=>`<div class="mv"><span class="t">${esc((x.time||"").slice(5))}</span><span>${esc(x.actor||"")} <b class="${x.side==="long"?"up":"dn"}">${esc(x.action)}${x.side==="long"?"多":"空"} ${esc(x.coin)}</b></span><span class="mut">${x.notional?usd(x.notional):""}</span></div>`).join("")||`<div class="mut">暂无</div>`}</div>`;
+ // 喊单
+ h+=`<div class="sec">喊单 / 名人仓位</div>`;
+ if(!callers&&!f.kol) h+=`<div class="card mut">加载中…</div>`;
+ else {
+  const bd=board.length?board:list.map(p=>({id:p.id,name:p.name,kind:p.kind,pnl:p.kind==="onchain"?(p.realized||{}).all:(p.stats&&p.stats.pnl_usd),span:p.kind==="onchain"?"已实现":"纸面累计",label:p.kind==="onchain"?"链上公开数据":"纸面估算、未核实"}));
+  h+=`<div class="card board"><div class="oi-ct">盈亏一览</div>
+   <div class="mut small">链上与纸面口径不同，不直接比较。仅供参考。</div>
+   ${bd.map(b=>`<div class="bd-r"><button type="button" data-cf="${esc(b.id)}" class="nm">${esc(b.name)}</button><span class="mut small">${esc(b.span)} · ${esc(b.label||"")}</span><b class="${b.pnl==null?"mut":cls(b.pnl)}">${b.pnl==null?"—":signedUsd(b.pnl)}</b></div>`).join("")||`<div class="mut">暂无</div>`}</div>`;
+  const chips=`<div class="chips2 slim">${[["ALL","全部"]].concat(list.map(p=>[p.id,p.name])).map(([k,l])=>`<button type="button" data-cf="${k}" class="${filt===k?"on":""}">${esc(l)}</button>`).join("")}</div>`;
+  h+=chips;
+  shown.forEach(p=>{
+   if(p.kind==="onchain"){
+    const r=p.realized||{};
+    h+=`<div class="card p-card" id="p-${p.id}"><div class="row" style="padding-top:0"><div><b>${esc(p.name)}</b> ${p.name_en?`<span class="mut small">${esc(p.name_en)}</span>`:""}<div class="mut small">Hyperliquid · ${esc((p.addr||"").slice(0,6)+"…"+(p.addr||"").slice(-4))} · <span class="tag warn">公开报道归属、未经核实</span></div></div>
+     <div class="pnl-sum"><div class="${cls(r["30d"])}">30日 ${signedUsd(r["30d"])}</div><div class="${cls(r.all)} mut small">累计 ${signedUsd(r.all)}</div></div></div>
+     <div class="kv-row"><span>账户权益 ${p.account_value==null?"—":usd(p.account_value)}</span><span class="${cls(p.upnl)}">未实现 ${signedUsd(p.upnl)}</span><span class="mut">7日 ${signedUsd(r["7d"])}</span></div>
+     <div class="mut small">链上公开数据（portfolio / clearinghouse）。${(p.sources||[]).map(s=>`<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>`).join(" · ")}</div>
+     ${(p.positions||[]).map(q=>`<div class="row pos-r"><span><b>${esc(q.coin)}</b> <span class="${q.side==="long"?"up":"dn"}">${q.side==="long"?"多":"空"}</span> <span class="mut small">${q.lev?n(q.lev,0)+"x":""}</span></span><span>${usd(q.usd)} · 入场 ${fpx(q.entry)} · <span class="${cls(q.upnl)}">${signedUsd(q.upnl)}</span></span></div>`).join("")||`<div class="mut small">当前无持仓</div>`}
+     ${(p.recent||[]).slice(0,5).map(q=>`<div class="mv"><span class="t">${esc(q.time||"")}</span><span class="${q.side==="long"?"up":"dn"}">${esc(q.action)}${q.side==="long"?"多":"空"} ${esc(q.coin)}</span><span class="${q.closed_pnl==null?"mut":cls(q.closed_pnl)}">${q.closed_pnl==null?usd(q.usd):signedUsd(q.closed_pnl)}</span></div>`).join("")}
+    </div>`;
+   } else {
+    const st=p.stats||{};
+    const calls=p.calls||[];
+    h+=`<div class="card p-card" id="p-${p.id}"><div class="row" style="padding-top:0"><div><b>${esc(p.name)}</b><div class="mut small">X 公开帖 · <span class="tag warn">纸面估算、未核实</span></div></div>
+     <div class="pnl-sum"><div class="${cls(st.pnl_usd)}">累计 ${st.pnl_usd==null?"—":signedUsd(st.pnl_usd)}</div><div class="mut small">${st.n_closed||0} 笔已平 · 胜率 ${st.win_rate==null?"—":st.win_rate+"%"}${st.open_pnl_usd!=null?" · 持仓估算 "+signedUsd(st.open_pnl_usd):""}</div></div></div>
+     <div class="mut small">${esc(st.assumption||"每单按 100 USDT 名义、按公开价估算")}。不是真实盈亏。</div>
+     ${calls.map(k=>{
+       const coin=(k.symbol||"").replace("-USDT-SWAP","").replace("USDT","");
+       return `<div class="call-r"><div class="call-h"><span><b>${esc(coin)}</b> <span class="tag ${k.side==="long"?"ok":"no"}">${k.side==="long"?"多":"空"}</span> ${k.leverage?`<span class="mut small">${esc(k.leverage)}</span>`:""} <span class="tag warn">${esc(k.status||"")}</span></span><b class="${k.pnl_pct==null?"mut":cls(k.pnl_pct)}">${k.pnl_pct==null?"—":((k.pnl_pct>0?"+":"")+n(k.pnl_pct,2)+"%")}${k.pnl_usd==null?"":" · "+signedUsd(k.pnl_usd)}</b></div>
+        <div class="mut small">${k.entry!=null?"入场 "+fpx(k.entry):""}${k.exit!=null?" · 出场 "+fpx(k.exit):""}${k.opened?" · "+esc(k.opened):""}${k.source_url?` · <a href="${esc(k.source_url)}" target="_blank" rel="noopener">来源</a>`:""}</div></div>`;
+     }).join("")||`<div class="mut">暂无记录</div>`}</div>`;
+   }
+  });
+ }
  const tl=(wv.timeline||[]).filter(x=>(feedUI.coin==="ALL"||x.coin===feedUI.coin)&&(feedUI.act==="ALL"||x.action===feedUI.act));
- return `<div class="mut small" style="margin:0 2px 8px">大户数据时间 ${asof} KST（公开链上数据，纸面观察，未经核实，不是建议）</div>
- ${card("BTC")}${card("ETH")}
- <div class="sec">同时同向信号</div>
- <div class="card" style="border-color:#6a5420">${(wv.clusters||[]).map(c=>`<div class="row" style="align-items:flex-start"><div class="feedtxt"><b class="${c.side==="long"?"up":"dn"}">${c.n} 名大户同时${c.side==="long"?"加多":"加空"} ${esc(c.coin)}</b><br><span class="mut small">合计约 ${usd(c.notional)} · ${esc((c.who||[]).join("、"))}</span></div><span class="mut small" style="white-space:nowrap">${esc((c.time||"").slice(5))}</span></div>`).join("")||`<div class="mut">暂无</div>`}</div>
- <div class="sec">大户持仓（按总持仓排序）</div>
- ${wv.whales.map(w=>`<div class="card"><div class="row" style="padding-top:0"><b>${esc(w.name)}</b><span class="mut small">${esc(w.addr)} · 合计 ${usd(w.total_usd)}</span></div>
- ${w.positions.map(p=>`<div class="row" style="padding:5px 0"><span><b>${esc(p.coin)}</b> <span class="${p.side==="long"?"up":"dn"}">${p.side==="long"?"多":"空"}</span> <span class="mut small">${n(p.lev,0)}x</span></span><span class="small">${usd(p.usd)} · 入场 ${fpx(p.entry)} · <span class="${cls(p.upnl)}">${p.upnl>=0?"+":""}${usd(p.upnl)}</span></span></div>`).join("")}
- ${w.n_positions>w.positions.length?`<div class="mut small">另有 ${w.n_positions-w.positions.length} 个较小持仓</div>`:""}
- <div class="mut small" style="margin-top:6px">最近：${w.last?esc(w.last.text)+" · "+esc((w.last.time||"").slice(5))+"（"+ago(w.last.ts,now)+"）":"暂无动作记录"}<br>近 1 小时 加仓 ${w.c1h.add} / 减仓 ${w.c1h.reduce} · 近 4 小时 加仓 ${w.c4h.add} / 减仓 ${w.c4h.reduce}</div></div>`).join("")}
- <div class="sec">KOL 喊单（纸面跟踪） <span class="tag warn">自述·未经核实</span></div>
- <div class="card"><div class="mut small">以公开价模拟每单 $100 名义；KOL 说法未核实，不是真实交易。</div>
- ${f.kol.open.map(k=>`<div class="row" style="align-items:flex-start"><div class="feedtxt"><b>${esc(k.symbol)}</b> ${k.side==="long"?"多":"空"}<br><span class="mut small">${esc(k.claim)}</span></div><b class="${cls(k.pnl)}">${k.pnl==null?"—":pc(k.pnl,2).replace("%","")}</b></div>`).join("")||`<div class="mut">暂无持仓</div>`}
- ${f.kol.closed.length?`<div class="sec">最近平仓</div>`+f.kol.closed.map(k=>`<div class="row" style="align-items:flex-start"><div class="feedtxt"><b>${esc(k.symbol)}</b> ${k.side==="long"?"多":"空"}<br><span class="mut small">${esc(k.claim)}</span></div><b class="${cls(k.pnl)}">${k.pnl==null?"—":pc(k.pnl,2).replace("%","")}</b></div>`).join(""):""}</div>
- <div class="sec"><button type="button" id="fd-toggle" class="seg-link">${feedUI.open?"▼":"▶"} 明细（${tl.length} 条）</button></div>
- ${feedUI.open?`<div class="chips2">${[["ALL","全部"],["BTC","BTC"],["ETH","ETH"]].map(([k,l])=>`<button type="button" data-fc="${k}" class="${feedUI.coin===k?"on":""}">${l}</button>`).join("")}<span style="width:8px"></span>${[["ALL","全部"],["加仓","加仓"],["减仓","减仓"]].map(([k,l])=>`<button type="button" data-fa="${k}" class="${feedUI.act===k?"on":""}">${l}</button>`).join("")}</div>
- <div class="card">${tl.slice(0,80).map(x=>`<div class="row" style="align-items:flex-start;padding:7px 0"><div class="feedtxt">${esc(x.actor)} <b class="${x.side==="long"?"up":"dn"}">${esc(x.action)}${x.side==="long"?"多":"空"} ${esc(x.coin)}</b> <span class="mut small">≈${usd(x.notional)}</span></div><span class="mut small" style="white-space:nowrap">${esc((x.time||"").slice(5))}</span></div>`).join("")||`<div class="mut">没有符合条件的记录</div>`}</div>`:""}`;}
-function bindFeed(){ const t=$("#fd-toggle"); if(t)t.onclick=()=>{feedUI.open=!feedUI.open;const y=view.scrollTop;view.innerHTML=feed(snap);view.scrollTop=y;bindFeed();};
- document.querySelectorAll("[data-fc]").forEach(b=>b.onclick=()=>{feedUI.coin=b.dataset.fc;const y=view.scrollTop;view.innerHTML=feed(snap);view.scrollTop=y;bindFeed();});
- document.querySelectorAll("[data-fa]").forEach(b=>b.onclick=()=>{feedUI.act=b.dataset.fa;const y=view.scrollTop;view.innerHTML=feed(snap);view.scrollTop=y;bindFeed();}); }
-
+ h+=`<div class="sec"><button type="button" id="fd-toggle" class="seg-link">${feedUI.open?"▼":"▶"} 大户明细（${tl.length} 条）</button></div>`;
+ if(feedUI.open) h+=`<div class="chips2 slim">${[["ALL","全部"],["BTC","BTC"],["ETH","ETH"]].map(([k,l])=>`<button type="button" data-fc="${k}" class="${feedUI.coin===k?"on":""}">${l}</button>`).join("")}${[["ALL","全部"],["加仓","加仓"],["减仓","减仓"]].map(([k,l])=>`<button type="button" data-fa="${k}" class="${feedUI.act===k?"on":""}">${l}</button>`).join("")}</div>
+  <div class="card">${tl.slice(0,80).map(x=>`<div class="mv"><span class="t">${esc((x.time||"").slice(5))}</span><span>${esc(x.actor)} <b class="${x.side==="long"?"up":"dn"}">${esc(x.action)}${x.side==="long"?"多":"空"} ${esc(x.coin)}</b></span><span class="mut">≈${usd(x.notional)}</span></div>`).join("")||`<div class="mut">没有符合条件的记录</div>`}</div>`;
+ return h; }
+function bindFeed(){ const t=$("#fd-toggle"); if(t)t.onclick=()=>{feedUI.open=!feedUI.open; paintFeed();};
+ document.querySelectorAll("[data-fc]").forEach(b=>b.onclick=()=>{feedUI.coin=b.dataset.fc; paintFeed();});
+ document.querySelectorAll("[data-fa]").forEach(b=>b.onclick=()=>{feedUI.act=b.dataset.fa; paintFeed();});
+ document.querySelectorAll("[data-cf]").forEach(b=>b.onclick=()=>{ callerFilter=b.dataset.cf; try{localStorage.setItem("qp_caller",callerFilter);}catch(e){} paintFeed(); const el=document.getElementById("p-"+callerFilter); if(el) el.scrollIntoView({block:"start"}); }); }
 function me(d){const l=d.license,m=d.me,exp=new Date(l.expires_at*1000),owner=l.kind==="owner";
  return `<div class="card"><h3>授权状态</h3>
  <div class="row"><span class="mut">当前</span><b class="gold">${esc(l.plan)}</b></div>
@@ -241,7 +331,7 @@ function render(){ $("#ttl").textContent=TITLES[tab];
  const f={home,sig,rank,feed,me}[tab]; view.innerHTML=f(snap); view.scrollTop=0;
  const o=$("#out"); if(o)o.onclick=()=>{localStorage.removeItem(KEY);localStorage.removeItem(CK);snap=null;showLock();};
  document.querySelectorAll("[data-ud]").forEach(b=>b.onclick=()=>{setUD(b.dataset.ud);render();});
- if(tab==="feed"){bindFeed();pullRatio();}
+ if(tab==="feed"){bindFeed();pullRatio();pullCallers();}
 }
 
 function showLock(msg){$("#lock").hidden=false;$("#err").textContent=msg||"";}

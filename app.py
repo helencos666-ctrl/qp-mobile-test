@@ -5,11 +5,15 @@ QP_CODE_EXPIRES（试用码整体失效日期 YYYY-MM-DD，可选，只约束试
 QP_OWNER_ACCESS_CODE 或 QP_OWNER_CODE_SHA256（主人码，长期有效，不限设备；比较时忽略大小写、空格和横杠）。
 不要把主人码写入日志或响应。没有 QP_ADMIN_TOKEN，也没有 /admin。
 公开行情代理 /api/m/{tickers,candles,book,trades,meta} 只拉 OKX/Binance 公开接口，不带任何密钥。"""
-import base64, hashlib, hmac, json, os, secrets, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, hmac, json, os, secrets, sys, time, urllib.error, urllib.parse, urllib.request
 from collections import defaultdict, deque
 from flask import Flask, request, jsonify, send_from_directory, abort, make_response
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from liq import LiqCollector
+import callers as callers_mod
 SNAP = os.path.join(HERE, "data", "snapshot.json")      # 本机/测试用明文（不进仓库）
 SNAP_ENC = os.path.join(HERE, "data", "snapshot.enc")  # 部署用：Fernet 加密，密钥在环境变量 QP_DATA_KEY
 TRIAL_SECONDS = 7 * 86400
@@ -424,13 +428,57 @@ class PublicMarket:
             for c, item in zip(("BTC", "ETH"), ex.map(self._senti_coin, ("BTC", "ETH"))):
                 if item:
                     out["coins"][c] = item
-        try:
+        def fng_alt():
             d = _http_json("https://api.alternative.me/fng/?limit=2")
             r = d["data"]
-            out["fng"] = {"value": int(r[0]["value"]), "label": r[0]["value_classification"], "prev": int(r[1]["value"]) if len(r) > 1 else None, "ts": int(r[0]["timestamp"])}
-        except Exception:
-            pass
-        return out if (out["coins"] or out.get("fng")) else None
+            return {"id": "alternative", "name": "alternative.me", "value": int(r[0]["value"]),
+                    "label": r[0]["value_classification"], "prev": int(r[1]["value"]) if len(r) > 1 else None,
+                    "ts": int(r[0]["timestamp"])}
+
+        def fng_cmc():
+            d = _http_json("https://pro-api.coinmarketcap.com/public-api/v3/fear-and-greed/latest")["data"]
+            return {"id": "cmc", "name": "CoinMarketCap", "value": int(d["value"]),
+                    "label": d.get("value_classification") or "", "prev": None, "ts": d.get("update_time")}
+
+        def fng_cfgi():
+            # 公开页（API 需密钥）。解析失败则视为不可用。
+            req = urllib.request.Request("https://cfgi.io/crypto-fear-greed-index/",
+                                         headers={"User-Agent": _UA, "Accept": "text/html"})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                html = r.read().decode("utf-8", "replace")
+            import re
+            m = re.search(r"([Ii]ndex(?: today)?(?: is)?[:\s]*|Today[:\s]*)(\d{1,3})\s*/\s*100", html)
+            if not m:
+                m = re.search(r'"score"\s*:\s*(\d{1,3})', html) or re.search(r'data-score="(\d{1,3})"', html)
+                val = int(m.group(1)) if m else None
+            else:
+                val = int(m.group(2))
+            if val is None or not (0 <= val <= 100):
+                raise RuntimeError("cfgi parse")
+            lab = "Extreme Fear" if val <= 20 else "Fear" if val < 40 else "Neutral" if val < 60 else "Greed" if val < 80 else "Extreme Greed"
+            return {"id": "cfgi", "name": "CFGI", "value": val, "label": lab, "prev": None, "ts": None}
+
+        srcs = []
+        from concurrent.futures import ThreadPoolExecutor as _Ex
+        fns = [("alternative", fng_alt), ("cmc", fng_cmc), ("cfgi", fng_cfgi)]
+        with _Ex(3) as ex:
+            futs = [(k, ex.submit(fn)) for k, fn in fns]
+            for k, fut in futs:
+                try:
+                    srcs.append(fut.result(timeout=8))
+                except Exception:
+                    name = {"alternative": "alternative.me", "cmc": "CoinMarketCap", "cfgi": "CFGI"}[k]
+                    srcs.append({"id": k, "name": name, "value": None, "label": None, "prev": None, "ts": None})
+        out["fng_sources"] = srcs
+        alt = next((x for x in srcs if x["id"] == "alternative" and x.get("value") is not None), None)
+        if alt:
+            out["fng"] = {"value": alt["value"], "label": alt["label"], "prev": alt.get("prev"), "ts": alt.get("ts")}
+        else:
+            # 主表盘兜底：任一家成功的数据
+            ok = next((x for x in srcs if x.get("value") is not None), None)
+            if ok:
+                out["fng"] = {"value": ok["value"], "label": ok["label"], "prev": ok.get("prev"), "ts": ok.get("ts"), "via": ok["id"]}
+        return out if (out["coins"] or out.get("fng") or out.get("fng_sources")) else None
 
     def ratio(self):
         """OKX 公开 rubik：全市场账户多空比 + 大户（top trader）持仓/账户多空比，近 12 小时。"""
@@ -481,13 +529,19 @@ class PublicMarket:
         return out
 
 
-def create_app(fetch_tickers=None, market=None):
+def create_app(fetch_tickers=None, market=None, start_liq=None):
     app = Flask(__name__, static_folder=None)
     hits = defaultdict(deque)
     mk = market or PublicMarket()
     get_tickers = fetch_tickers or mk.tickers
     ticker_cache = {"t": 0, "data": None}
     mcache = {}
+    if start_liq is None:
+        start_liq = os.environ.get("QP_LIQ_DISABLE") != "1"
+    liq_col = LiqCollector(os.path.join(HERE, "data", "liq_buckets.json"))
+    if start_liq:
+        liq_col.start()
+    app.config["LIQ"] = liq_col
 
     def cached(key, ttl, fn):
         now = time.time(); hit = mcache.get(key)
@@ -801,6 +855,41 @@ def create_app(fetch_tickers=None, market=None):
         if not val:
             return jsonify(error="no_data", label=LABEL_V), 503
         return jsonify(dict(val, stale=stale, as_of=int(time.time()), label="公开数据，仅供参考，纸面观察，不是下单建议"))
+
+
+    @app.route("/api/m/liqs")
+    def liqs():
+        bad = need_auth("liqs", 300)
+        if bad:
+            return bad
+        def build():
+            snap = liq_col.snapshot()
+            # REST 兜底：OKX 可见 + Gate 24h（多接口汇总里已有则复用缓存逻辑，这里现拉一次失败则忽略）
+            rest = {}
+            mhit = mcache.get(("multi",))
+            if mhit and isinstance(mhit[1], dict):
+                for c, v in (mhit[1].get("coins") or {}).items():
+                    rest[c] = {"gate": v.get("liq_gate")}
+            shit = mcache.get(("senti",))
+            if shit and isinstance(shit[1], dict):
+                for c, v in (shit[1].get("coins") or {}).items():
+                    rest.setdefault(c, {})["okx"] = v.get("liq")
+            snap["rest_fallback"] = rest
+            return snap
+        val, stale = cached(("liqs",), 15, build)
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, stale=stale, as_of=int(time.time()), label=val.get("label") or "公开数据，仅供参考，纸面观察，不是下单建议"))
+
+    @app.route("/api/m/callers")
+    def callers():
+        bad = need_auth("callers", 200)
+        if bad:
+            return bad
+        val, stale = cached(("callers",), 60, callers_mod.build)
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, stale=stale, as_of=int(time.time()), label=val.get("label") or "仅供参考，纸面观察，未经核实，不是下单建议"))
 
     @app.route("/api/m/sentiment")
     def sentiment():
