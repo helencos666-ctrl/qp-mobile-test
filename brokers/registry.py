@@ -1,12 +1,14 @@
 """账户 → 适配器。密钥来源：客户粘贴（加密存储）优先，否则读环境变量里的 Demo Key。永不回显。"""
 from __future__ import annotations
 
+from .alpaca import AlpacaPaperAdapter
+from .binance import BinanceDemoAdapter
 from .bitget import BitgetDemoAdapter
 from .okx import OkxDemoAdapter
 from .creds import creds_from_env, decrypt_creds, VaultUnavailable
 from .store import Store
 
-ADAPTERS = {"okx": OkxDemoAdapter, "bitget": BitgetDemoAdapter}
+ADAPTERS = {"okx": OkxDemoAdapter, "bitget": BitgetDemoAdapter, "binance": BinanceDemoAdapter, "alpaca": AlpacaPaperAdapter}
 
 
 class Registry:

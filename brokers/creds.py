@@ -22,14 +22,16 @@ class Creds:
 
 
 ENV_NAMES = {"okx": ("OKX_DEMO_API_KEY", "OKX_DEMO_API_SECRET", "OKX_DEMO_API_PASSPHRASE"),
-             "bitget": ("BITGET_DEMO_API_KEY", "BITGET_DEMO_API_SECRET", "BITGET_DEMO_API_PASSPHRASE")}
+             "bitget": ("BITGET_DEMO_API_KEY", "BITGET_DEMO_API_SECRET", "BITGET_DEMO_API_PASSPHRASE"),
+             "binance": ("BINANCE_DEMO_API_KEY", "BINANCE_DEMO_API_SECRET", ""),
+             "alpaca": ("ALPACA_PAPER_API_KEY", "ALPACA_PAPER_API_SECRET", "")}
 
 
 def creds_from_env(venue: str):
     n = ENV_NAMES.get(venue)
     if not n:
         return None
-    c = Creds(os.environ.get(n[0], ""), os.environ.get(n[1], ""), os.environ.get(n[2], ""))
+    c = Creds(os.environ.get(n[0], ""), os.environ.get(n[1], ""), os.environ.get(n[2], "") if n[2] else "")
     return c if c.ok() else None
 
 

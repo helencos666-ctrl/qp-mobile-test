@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import asdict
+from decimal import Decimal, ROUND_DOWN, InvalidOperation
 
 from flask import Blueprint, jsonify, request
 
@@ -55,14 +56,65 @@ def make_blueprint(authed, limited, store: Store, registry: Registry = None, rou
                 "kill": acc["kill"], "connected": reg.connected(aid), "limits": acc["limits"],
                 "kinds": list(reg.adapter(aid).kinds)}
 
+    def _fmt(d: Decimal) -> str:
+        t = format(d, "f")
+        return t.rstrip("0").rstrip(".") if "." in t else t
+
+    def _resolve_size(aid, req, j):
+        """让客户少填东西：close=整仓平掉；usd=按美元金额买（碎股）。返回错误文字或 None。"""
+        ad = reg.adapter(aid)
+        if j.get("close"):
+            ps = [p for p in ad.positions() if p.symbol == req.symbol]
+            if len(ps) != 1:
+                return "没有找到这个品种的持仓" if not ps else "这个品种多空两边都有仓，请在持仓里选"
+            p = ps[0]
+            req.side = "sell" if p.side == "long" else "buy"
+            req.size, req.reduce_only = _fmt(Decimal(str(p.size))), True
+            return None
+        if j.get("usd") and req.kind in ("stock", "spot"):
+            spec = rt._watch_spec(aid, req)
+            if not spec:
+                return "这个品种不在观察列表里，请先添加（点 +）"
+            try:
+                usd, lot = Decimal(str(j["usd"])), Decimal(spec["lot"])
+                px = req.price and Decimal(str(req.price)) or Decimal(str(ad.last_prices([req.symbol], req.kind).get(req.symbol) or 0))
+            except (InvalidOperation, BrokerError, OSError, DemoGuardError):
+                return "拿不到价格，不能按金额下单"
+            if px <= 0 or usd <= 0:
+                return "拿不到价格，不能按金额下单"
+            q = (usd / px / lot).to_integral_value(rounding=ROUND_DOWN) * lot
+            if q <= 0:
+                return "这点金额买不到一股；这只股票不支持碎股，请加大金额"
+            req.size = _fmt(q)
+        return None
+
     @bp.get("/accounts")
     def accounts():
         _, e = _auth()
         if e:
             return e
         return jsonify(label=LABEL, accounts=[_view(a, c) for a, c in store.accounts().items()],
-                       stocks={"available": False, "note": "股票接入准备中"},
                        vault=bool(os.environ.get("QP_KEYS_KEY")))
+
+    @bp.get("/market")
+    @_wrap
+    def market():
+        """美股时段（盘前/盘中/盘后/休市）。连上 Key 时附带 Alpaca 官方时钟。"""
+        _, e = _auth()
+        if e:
+            return e
+        aid = request.args.get("account") or "alpaca-paper"
+        if not _acct(aid) or _acct(aid)["venue"] != "alpaca":
+            return jsonify(error="bad_request"), 400
+        ad = reg.adapter(aid)
+        out = ad.market_status()
+        if reg.connected(aid):
+            try:
+                out["clock"] = ad.clock()
+            except (BrokerError, OSError, DemoGuardError):
+                pass
+        out["session_label"] = out.pop("label", "")
+        return jsonify(label=LABEL, **out)
 
     @bp.post("/mode")
     def mode():
@@ -181,7 +233,7 @@ def make_blueprint(authed, limited, store: Store, registry: Registry = None, rou
             return e
         j = request.get_json(silent=True) or {}
         aid = j.get("account")
-        if not _acct(aid) or j.get("kind") not in ("spot", "swap"):
+        if not _acct(aid) or j.get("kind") not in ("spot", "swap", "stock"):
             return jsonify(error="bad_request"), 400
         spec = reg.adapter(aid).get_symbol_spec(str(j.get("symbol", "")), j["kind"])
         if not spec:
@@ -230,11 +282,15 @@ def make_blueprint(authed, limited, store: Store, registry: Registry = None, rou
         if not _acct(aid):
             return jsonify(error="bad_request"), 400
         try:
-            req = OrderRequest(symbol=str(j["symbol"]), kind=str(j["kind"]), side=str(j["side"]), size=str(j["size"]),
-                               type=str(j.get("type", "market")), price=j.get("price"),
+            req = OrderRequest(symbol=str(j["symbol"]), kind=str(j["kind"]), side=str(j.get("side", "buy")),
+                               size=str(j.get("size", "0")), type=str(j.get("type", "market")), price=j.get("price"),
                                reduce_only=bool(j.get("reduce_only")), leverage=j.get("leverage"))
         except KeyError:
             return jsonify(error="bad_request"), 400
+        if reg.connected(aid):
+            bad = _resolve_size(aid, req, j)
+            if bad:
+                return jsonify(ok=False, status="rejected", message=bad, label=LABEL), 422
         if not reg.connected(aid):
             return jsonify(ok=False, status="rejected", message="还没连接模拟盘 Key", label=LABEL), 409
         r = rt.submit(aid, req, SRC_MANUAL)

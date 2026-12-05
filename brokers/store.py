@@ -13,6 +13,8 @@ DEFAULT_LIMITS = {"max_order_usd": 2000.0, "max_open_positions": 5, "max_leverag
 DEFAULT_ACCOUNTS = {
     "okx-demo": {"venue": "okx", "label": "OKX 模拟盘"},
     "bitget-demo": {"venue": "bitget", "label": "Bitget 模拟盘"},
+    "binance-demo": {"venue": "binance", "label": "Binance 模拟盘"},
+    "alpaca-paper": {"venue": "alpaca", "label": "美股 纸上交易"},
 }
 
 

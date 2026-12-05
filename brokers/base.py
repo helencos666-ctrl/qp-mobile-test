@@ -58,7 +58,11 @@ class SymbolSpec:
     sessions: Optional[str] = None   # 交易时段（加密 7x24；股票留给 stock 适配器）
     status: str = "live"
     tradable_demo: bool = True       # 这个品种能否在模拟盘下单
-    min_notional: str = "0"          # 最小下单金额（USDT），平台有要求时才有值（Bitget 5 USDT）
+    min_notional: str = "0"          # 最小下单金额（USDT/USD），平台有要求时才有值（Bitget 5 USDT，美股碎股 1 USD）
+    name: str = ""                   # 品种名称（股票的公司名）
+    default_size: str = ""           # 手机上「一键手动单」的默认数量；空 = 用 min_size
+    fractional: bool = False         # 股票：支持碎股
+    exchange: str = ""               # 股票：NASDAQ / NYSE ...
 
     @property
     def key(self) -> str:
@@ -94,7 +98,7 @@ class Position:
 @dataclass
 class OrderRequest:
     symbol: str
-    kind: str              # spot | swap
+    kind: str              # spot | swap | stock
     side: str              # buy | sell
     size: str              # 字符串，避免浮点误差
     type: str = "market"   # market | limit
@@ -166,6 +170,10 @@ class BrokerAdapter(abc.ABC):
     @abc.abstractmethod
     def amend_order(self, symbol: str, order_id: Optional[str] = None, client_id: Optional[str] = None,
                     new_price: Optional[str] = None, new_size: Optional[str] = None) -> OrderResult: ...
+
+    def session_check(self, req: "OrderRequest") -> Optional[str]:
+        """下单前按交易时段/品种规则做检查，返回中文原因或 None。默认不限（加密货币 7x24）。"""
+        return None
 
     # 推送：骨架阶段不连 websocket，先用轮询对比（router.poll_updates）。真实实现见 docs 的「实时推送」一节。
     def subscribe_updates(self, on_event: Callable[[dict], None]):

@@ -31,11 +31,18 @@ class Router:
         acc = self.s.account(aid)
         if acc.get("env") != "demo":
             return "只允许模拟盘账户"
-        if req.side not in ("buy", "sell") or req.type not in ("market", "limit") or req.kind not in ("spot", "swap"):
+        if req.side not in ("buy", "sell") or req.type not in ("market", "limit") or req.kind not in ("spot", "swap", "stock"):
             return "订单参数不对"
         spec = self._watch_spec(aid, req)
         if not spec:
             return "这个品种不在观察列表里，请先添加（点 +）"
+        if spec.get("tradable_demo") is False or spec.get("status") not in (None, "live"):
+            return "这个品种现在不能交易"
+        if req.kind == "stock" and req.side == "sell" and not req.reduce_only:
+            return "美股第一版只能先买入、再卖出平仓，不做空"
+        why = ad.session_check(req)
+        if why:
+            return why
         try:
             size, lot, mn = Decimal(req.size), Decimal(spec["lot"]), Decimal(spec["min_size"])
         except (InvalidOperation, TypeError):
@@ -49,16 +56,16 @@ class Router:
             return "杠杆超过上限"
         try:
             px = float(req.price) if req.type == "limit" and req.price else ad.last_prices([req.symbol], req.kind).get(req.symbol)
-        except (BrokerError, ValueError, DemoGuardError):
+        except (BrokerError, ValueError, DemoGuardError, OSError):
             px = None
         if not px:
             return "拿不到价格，不能校验金额"
         notional = float(size) * float(spec.get("contract_value") or 1) * px
         if notional < float(spec.get("min_notional") or 0):
-            return f"金额太小，这个品种最少要 {spec['min_notional']} USDT"
+            return f"金额太小，这个品种最少要 {spec['min_notional']} {'USD' if req.kind == 'stock' else 'USDT'}"
         if notional > lim["max_order_usd"]:
             return f"单笔金额超过上限 {lim['max_order_usd']:.0f}"
-        if req.kind == "swap":
+        if req.kind in ("swap", "stock"):
             held = {(p.symbol, p.side) for p in ad.positions()}
             side = "long" if req.side == "buy" else "short"
             if (req.symbol, side) not in held and len(held) >= lim["max_open_positions"]:
@@ -83,7 +90,7 @@ class Router:
                 return OrderResult(False, status="rejected", message="急停中，系统单已停", source=source)
             if signal_key and self.s.seen_signal(aid, signal_key):
                 return OrderResult(False, status="duplicate", message="这个信号已处理过，不重复下单", source=source)
-            if req.kind == "swap" and not rc.system_may_touch(self.s.ledger(aid), req.symbol, self._pos_side(req)):
+            if req.kind in ("swap", "stock") and not rc.system_may_touch(self.s.ledger(aid), req.symbol, self._pos_side(req)):
                 return OrderResult(False, status="rejected", message="这笔仓位已交还人工，系统不再动它", source=source)
             if acc["mode"] == "manual":
                 if signal_key:
@@ -120,7 +127,7 @@ class Router:
             return OrderResult(False, client_id=cid, status="rejected", message=str(e)[:160], source=source)
         res.source = source
         self.s.event(aid, "order", f"{source} {req.side} {req.symbol} {req.size} {res.status}")
-        if res.ok and source == SRC_SYSTEM and req.kind == "swap":
+        if res.ok and source == SRC_SYSTEM and req.kind in ("swap", "stock"):
             self._ledger_apply(aid, req, strategy)
         self.s.save()
         return res
@@ -152,7 +159,7 @@ class Router:
         if acc["mode"] == "manual":
             return OrderResult(False, status="rejected", message="当前是全手动，系统单不下；请切到半自动/自动或自己手动下")
         req = OrderRequest(**p["req"])
-        if req.kind == "swap" and not rc.system_may_touch(self.s.ledger(aid), req.symbol, self._pos_side(req)):
+        if req.kind in ("swap", "stock") and not rc.system_may_touch(self.s.ledger(aid), req.symbol, self._pos_side(req)):
             self.s.pending_set(pid, "dismissed")
             return OrderResult(False, status="rejected", message="这笔仓位已交还人工，已作废")
         self.s.pending_set(pid, "confirming")   # 先占位，避免连点两次下两单

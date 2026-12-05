@@ -11,7 +11,9 @@
     manual: "系统只提示，不下单；你自己手动下。"
   };
   const SRC = { system: "系统", manual: "手动", adopted: "已接管", external: "手动" };
-  let on = false, view = null, onBack = null, accts = [], vault = false, acct = null, watch = [], pf = null, results = null, q = "", kind = "crypto", busy = false, msg = "", timer = null;
+  let on = false, view = null, onBack = null, accts = [], vault = false, acct = null, watch = [], pf = null, mk = null, results = null, q = "", busy = false, msg = "", timer = null, usd = 100;
+  const SHORT = { okx: "OKX", bitget: "Bitget", binance: "Binance", alpaca: "美股" };
+  const isUS = () => !!cur() && cur().venue === "alpaca";
 
   const tok = () => (window.QPApp && window.QPApp.token && window.QPApp.token()) || "";
   async function api(path, body) {
@@ -33,8 +35,8 @@
   }
   async function loadAcct() {
     if (!acct) return;
-    const [w, p] = await Promise.all([api("/watch?account=" + acct), api("/portfolio?account=" + acct)]);
-    watch = w.items || []; pf = p._s === 200 ? p : null;
+    const [w, p, m] = await Promise.all([api("/watch?account=" + acct), api("/portfolio?account=" + acct), isUS() ? api("/market?account=" + acct) : Promise.resolve(null)]);
+    watch = w.items || []; pf = p._s === 200 ? p : null; mk = m && m._s === 200 ? m : null;
   }
 
   function connectCard(a) {
@@ -64,19 +66,31 @@
       ${ps.length ? ps.map(p => `<div class="row"><span><b>${esc(p.symbol)}</b> ${p.side === "long" ? "多" : "空"} <span class="tag ${p.detached ? "warn" : ""}">${p.detached ? "已交还人工" : esc(SRC[p.source] || "手动")}</span>
         <div class="mut small">${fx(p.size, 4)} @ ${fx(p.entry, 4)}</div></span><span>${p.detached ? `<button class="tm-sm" data-act="hb" data-key="${esc(p.symbol + "|" + p.side)}">交回系统</button>` : `<b class="${p.upl >= 0 ? "up" : "dn"}">${fx(p.upl)}</b>`}</span></div>`).join("") : `<div class="mut small" style="margin-top:6px">暂无持仓</div>`}</div>`;
   }
-  function specLine(s) { return `最小 ${esc(s.min_size)} · 步长 ${esc(s.lot)} · 报价 ${esc(s.tick)}` + (s.max_leverage ? ` · 最高 ${s.max_leverage}x` : "") + ` · ${esc(s.sessions || "")}`; }
+  function specLine(s) {
+    if (s.kind === "stock") return `${esc(s.exchange || "")} · ${s.fractional ? "支持碎股" : "只能买整股"} · 最小 $1`;
+    return `最小 ${esc(s.min_size)} · 步长 ${esc(s.lot)} · 报价 ${esc(s.tick)}` + (s.max_leverage ? ` · 最高 ${s.max_leverage}x` : "") + ` · ${esc(s.sessions || "")}`; }
   function watchCard() {
-    return `<div class="card"><h3>市场观察 <span class="mut small">（${watch.length}）</span></h3>${watch.length ? watch.map(s => `<div class="row" data-act="sym" data-key="${esc(s.key)}"><span><b>${esc(s.symbol)}</b> <span class="tag">${s.kind === "swap" ? "永续" : "现货"}</span><div class="mut small">${specLine(s)}</div></span><b>${fx(s.last, s.last < 1 ? 5 : 2)}</b></div>`).join("") : `<div class="mut small">还没有品种。在下面搜索，点「+」就加进来。</div>`}</div>`;
+    const rows = watch.map(s => {
+      const px = s.last == null ? "--" : (s.kind === "stock" ? "$" : "") + fx(s.last, s.last < 1 ? 5 : 2);
+      return `<div class="row" data-act="sym" data-key="${esc(s.key)}"><span><b>${esc(s.symbol)}</b> <span class="tag">${s.kind === "swap" ? "永续" : s.kind === "stock" ? "美股" : "现货"}</span>${s.name ? `<div class="mut small">${esc(s.name)}</div>` : ""}<div class="mut small">${specLine(s)}</div></span><b>${px}</b></div>`;
+    }).join("");
+    return `<div class="card"><h3>市场观察 <span class="mut small">（${watch.length}）</span></h3>${watch.length ? rows : `<div class="mut small">还没有品种。在下面搜索，点「+」就加进来。</div>`}</div>`;
+  }
+  function marketCard() {
+    if (!isUS()) return "";
+    if (!mk) return `<div class="card"><div class="mut small">读取美股时段…</div></div>`;
+    const cls = mk.session === "regular" ? "ok" : mk.session === "closed" ? "no" : "warn";
+    const tip = mk.session === "regular" ? "可以市价或限价下单，支持碎股。" : mk.session === "closed" ? "休市中：下的单会排队，开盘后才成交。" : "盘前盘后：只能下限价单，而且要整股。";
+    return `<div class="card"><div class="row"><span><b>美股时段</b> <span class="tag ${cls}">${esc(mk.session_label || "")}</span>${mk.detail ? ` <span class="mut small">${esc(mk.detail)}</span>` : ""}</span><span class="mut small">${esc(mk.et || "")}</span></div>
+      <div class="mut small" style="line-height:1.5">${tip}<br>${esc(mk.sessions || "")}</div></div>`;
   }
   function searchCard(a) {
     let body;
-    if (kind === "stock") body = `<div class="mut small" style="padding:10px 0">股票功能准备中，暂未开放。开放后同样是：搜索 → 点 + 。</div>`;
-    else if (results == null) body = `<div class="mut small" style="padding:8px 0">输入币名，比如 BTC、SOL、DOGE。</div>`;
+    if (results == null) body = `<div class="mut small" style="padding:8px 0">${isUS() ? "输入股票代码或公司名，比如 AAPL、NVDA、tesla。" : "输入币名，比如 BTC、SOL、DOGE。"}</div>`;
     else if (!results.length) body = `<div class="mut small" style="padding:8px 0">没找到。</div>`;
-    else body = results.map(s => `<div class="row"><span><b>${esc(s.symbol)}</b> <span class="tag">${s.kind === "swap" ? "永续" : "现货"}</span><div class="mut small">${specLine(s)}</div></span>
+    else body = results.map(s => `<div class="row"><span><b>${esc(s.symbol)}</b> <span class="tag">${s.kind === "swap" ? "永续" : s.kind === "stock" ? "美股" : "现货"}</span>${s.name ? `<div class="mut small">${esc(s.name)}</div>` : ""}<div class="mut small">${specLine(s)}</div></span>
       ${s.added ? `<span class="tag ok">已添加</span>` : `<button class="tm-plus" data-act="add" data-kind="${esc(s.kind)}" data-sym="${esc(s.symbol)}" aria-label="添加">+</button>`}</div>`).join("");
-    return `<div class="card"><h3>添加品种</h3><div class="seg"><button type="button" data-kind="crypto" class="${kind === "crypto" ? "on" : ""}">加密货币</button><button type="button" data-kind="stock" class="${kind === "stock" ? "on" : ""}">股票</button></div>
-      ${kind === "crypto" ? `<input id="tm-q" class="tm-in" type="search" placeholder="搜索币，如 BTC" value="${esc(q)}" autocomplete="off" autocapitalize="characters">` : ""}${body}</div>`;
+    return `<div class="card"><h3>添加品种</h3><input id="tm-q" class="tm-in" type="search" placeholder="${isUS() ? "搜索美股，如 AAPL" : "搜索币，如 BTC"}" value="${esc(q)}" autocomplete="off" autocapitalize="characters">${body}</div>`;
   }
 
   function paint() {
@@ -84,9 +98,9 @@
     const a = cur();
     const y = view.scrollTop, focus = document.activeElement && document.activeElement.id === "tm-q";
     view.innerHTML = `<div id="tm"><div class="tm-top"><button class="tm-lnk" data-act="back">‹ 返回</button><b>交易终端</b><span class="tag warn">【模拟盘】</span></div>
-      <div class="seg" id="tm-acct">${accts.map(x => `<button type="button" data-acct="${esc(x.id)}" class="${x.id === acct ? "on" : ""}">${esc(x.label)}</button>`).join("")}</div>
-      ${a ? connectCard(a) + modeCard(a) + pendingCard() + posCard(a) + watchCard() + searchCard(a) : `<div class="card mut">加载中…</div>`}
-      <div class="mut small" style="padding:4px 2px 18px;line-height:1.5">${esc(msg)}仅模拟盘，不是真实交易；仅供参考，不构成投资建议。</div></div>`;
+      <div class="seg" id="tm-acct">${accts.map(x => `<button type="button" data-acct="${esc(x.id)}" class="${x.id === acct ? "on" : ""}">${esc(SHORT[x.venue] || x.label)}</button>`).join("")}</div>
+      ${a ? connectCard(a) + marketCard() + modeCard(a) + pendingCard() + posCard(a) + watchCard() + searchCard(a) : `<div class="card mut">加载中…</div>`}
+      <div class="mut small" style="padding:4px 2px 18px;line-height:1.5">${esc(msg)}仅模拟盘/纸上交易，不是真实交易；仅供参考，不构成投资建议。</div></div>`;
     view.scrollTop = y;
     if (focus) { const i = $("#tm-q"); if (i) { i.focus(); const n = i.value.length; try { i.setSelectionRange(n, n); } catch (e) {} } }
   }
@@ -94,49 +108,70 @@
   function sheet(html) { const sh = $("#sheet"), bx = $("#sheetbox"); bx.innerHTML = html; sh.hidden = false; sh.onclick = e => { if (e.target === sh) sh.hidden = true; }; }
   const closeSheet = () => { $("#sheet").hidden = true; };
 
-  function connectSheet(extra) {
+  const HELP = {
+    okx: "在 OKX「模拟盘」里创建 API Key，只勾「交易」，不要勾「提现」。",
+    bitget: "在 Bitget「模拟盘」里创建 Demo API Key，只勾交易，不要勾提现。",
+    binance: "在 demo.binance.com 的 API 管理里创建 Key，只勾读取和期货交易，不要勾「提现」。",
+    alpaca: "在 Alpaca 控制台的 Paper Trading 页面生成 Key（只能下纸上交易单，没有提现功能）。"
+  };
+  function connectSheet() {
     const a = cur(); if (!a) return;
+    const pass = a.venue === "okx" || a.venue === "bitget";
+    const ask = a.venue === "bitget" || a.venue === "binance";      // 平台不告诉我们有没有提现权限：开始就请客户确认，一步到位
+    const kl = a.venue === "alpaca" ? ["Key ID", "Secret Key"] : ["API Key", "Secret"];
     sheet(`<h4>连接 ${esc(a.label)}</h4>
-      <p class="mut" style="font-size:13px">粘贴 <b>模拟盘（Demo）</b> API Key。只勾「交易」，不要勾「提现」。</p>
-      <input id="tc-k" class="tm-in" placeholder="API Key" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <input id="tc-s" class="tm-in" placeholder="Secret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <input id="tc-p" class="tm-in" placeholder="Passphrase（口令）" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-      ${extra ? `<div class="tm-chk">${extra}</div>` : ""}
-      ${extra ? `<label class="tm-lbl"><input type="checkbox" id="tc-c"> 我确认创建 Key 时没有勾选「提现」</label>` : ""}
+      <p class="mut" style="font-size:13px">${esc(HELP[a.venue] || "")}</p>
+      <input id="tc-k" class="tm-in" placeholder="${kl[0]}" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <input id="tc-s" class="tm-in" placeholder="${kl[1]}" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      ${pass ? `<input id="tc-p" class="tm-in" placeholder="Passphrase（口令）" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">` : ""}
+      ${ask ? `<label class="tm-lbl"><input type="checkbox" id="tc-c"> 我确认创建 Key 时没有勾选「提现」</label>` : ""}
       <div id="tc-res" class="small" style="margin:8px 0;line-height:1.6"></div>
       <button class="tm-btn" id="tc-go">检查并连接</button>`);
     $("#tc-go").onclick = async () => {
       const b = $("#tc-go"); b.disabled = true; b.textContent = "检查中…";
-      const r = await api("/connect", { account: acct, key: $("#tc-k").value, secret: $("#tc-s").value, passphrase: $("#tc-p").value, confirm_no_withdraw: !!($("#tc-c") && $("#tc-c").checked) });
+      const r = await api("/connect", { account: acct, key: $("#tc-k").value, secret: $("#tc-s").value, passphrase: $("#tc-p") ? $("#tc-p").value : "", confirm_no_withdraw: !!($("#tc-c") && $("#tc-c").checked) });
       $("#tc-s").value = "";
       b.disabled = false; b.textContent = "检查并连接";
       const out = $("#tc-res");
       if (r._s === 403) { out.innerHTML = `<span class="dn">试用版只读，连接需要主人码。</span>`; return; }
       if (r.error === "vault_unavailable") { out.innerHTML = `<span class="gold">服务器还没开通密钥保险箱，暂时不能保存 Key（不会保存任何东西）。</span>`; return; }
       if (r.error) { out.innerHTML = `<span class="dn">${esc(r.message || "检查没通过")}</span>`; return; }
-      const lines = [`${r.can_trade ? "✓" : "?"} 交易权限`, `${r.can_withdraw === false ? "✓ 没有提现权限" : r.can_withdraw ? "✗ 带提现权限（已拒绝）" : "? 平台没告诉我们提现权限，请确认"}`, `${r.ip_bound ? "✓ 已绑定 IP" : "· 建议绑定 IP 白名单"}`];
+      const lines = [`${r.can_trade ? "✓" : "?"} 交易权限`, `${r.can_withdraw === false ? "✓ 没有提现权限" : r.can_withdraw ? "✗ 带提现权限（已拒绝）" : "? 请确认没有勾选提现"}`, `${r.ip_bound ? "✓ 已绑定 IP" : "· 建议绑定 IP 白名单"}`];
       out.innerHTML = lines.map(l => `<div class="${l.startsWith("✗") ? "dn" : l.startsWith("✓") ? "up" : "mut"}">${esc(l)}</div>`).join("") + (r.notes || []).map(n => `<div class="mut">${esc(n)}</div>`).join("");
       if (r.saved) { toast("已连接"); closeSheet(); await loadAll(); }
-      else if (r.needs_confirm) { connectSheetKeep(r); }
+      else if (r.needs_confirm && !$("#tc-c")) { b.insertAdjacentHTML("beforebegin", `<label class="tm-lbl"><input type="checkbox" id="tc-c"> 我确认创建 Key 时没有勾选「提现」</label>`); }
     };
   }
-  function connectSheetKeep(r) { if (!$("#tc-c")) { const g = $("#tc-go"); g.insertAdjacentHTML("beforebegin", `<label class="tm-lbl"><input type="checkbox" id="tc-c"> 我确认创建 Key 时没有勾选「提现」</label>`); } }
 
+  async function sendOrder(s, body, okText) {
+    const r = await api("/order", Object.assign({ account: acct, kind: s.kind, symbol: s.symbol, type: "market" }, body));
+    closeSheet(); toast(r.status === "placed" ? (r.message || okText) : (r.message || "没成功")); await loadAcct(); paint();
+  }
   function symSheet(key) {
     const s = watch.find(x => x.key === key), a = cur(); if (!s) return;
-    sheet(`<h4>${esc(s.symbol)} <span class="tag">${s.kind === "swap" ? "永续" : "现货"}</span></h4>
-      <div class="row"><span class="mut">最小下单</span><b>${esc(s.min_size)}</b></div><div class="row"><span class="mut">步长</span><b>${esc(s.lot)}</b></div>
-      <div class="row"><span class="mut">报价精度</span><b>${esc(s.tick)}</b></div>${s.contract_value && s.contract_value !== "1" ? `<div class="row"><span class="mut">每张合约</span><b>${esc(s.contract_value)} ${esc(s.base)}</b></div>` : ""}
-      ${s.max_leverage ? `<div class="row"><span class="mut">最高杠杆</span><b>${s.max_leverage}x</b></div>` : ""}<div class="row"><span class="mut">交易时段</span><b>${esc(s.sessions || "7x24")}</b></div>
-      ${a && a.connected ? `<div class="mut small" style="margin:10px 0 6px">手动下单（模拟盘）· 数量 ${esc(s.min_size)}（最小量）· 市价</div>
-        <div class="seg"><button class="tm-buy" data-side="buy">买入 / 做多</button><button class="tm-sell" data-side="sell">卖出 / 做空</button></div>` : `<div class="mut small" style="margin:10px 0">连接模拟盘 Key 后可手动下单。</div>`}
+    const stock = s.kind === "stock";
+    const specRows = stock
+      ? `<div class="row"><span class="mut">公司</span><b style="text-align:right">${esc(s.name || s.symbol)}</b></div><div class="row"><span class="mut">交易所</span><b>${esc(s.exchange || "")}</b></div>
+         <div class="row"><span class="mut">碎股</span><b>${s.fractional ? "支持（最小 $1）" : "不支持，只能买整股"}</b></div><div class="row"><span class="mut">时段</span><b style="text-align:right;font-size:12px">${esc(s.sessions || "")}</b></div>`
+      : `<div class="row"><span class="mut">最小下单</span><b>${esc(s.min_size)}</b></div><div class="row"><span class="mut">步长</span><b>${esc(s.lot)}</b></div>
+         <div class="row"><span class="mut">报价精度</span><b>${esc(s.tick)}</b></div>${s.contract_value && s.contract_value !== "1" ? `<div class="row"><span class="mut">每张合约</span><b>${esc(s.contract_value)} ${esc(s.base)}</b></div>` : ""}
+         ${s.max_leverage ? `<div class="row"><span class="mut">最高杠杆</span><b>${s.max_leverage}x</b></div>` : ""}<div class="row"><span class="mut">交易时段</span><b>${esc(s.sessions || "7x24")}</b></div>`;
+    let act = "";
+    if (a && a.connected && stock) {
+      act = `<div class="mut small" style="margin:10px 0 6px">买入金额（美元，自动换算成股数）· 市价</div>
+        <div class="seg" id="ts-usd">${[50, 100, 500].map(v => `<button type="button" data-usd="${v}" class="${usd === v ? "on" : ""}">$${v}</button>`).join("")}</div>
+        <div class="seg"><button class="tm-buy" data-buy="1">买入</button><button class="tm-sell" data-close="1">卖出（整仓平掉）</button></div>`;
+    } else if (a && a.connected) {
+      act = `<div class="mut small" style="margin:10px 0 6px">手动下单 · 数量 ${esc(s.min_size)}（最小量）· 市价</div>
+        <div class="seg"><button class="tm-buy" data-side="buy">买入 / 做多</button><button class="tm-sell" data-side="sell">卖出 / 做空</button></div>`;
+    } else act = `<div class="mut small" style="margin:10px 0">连接 Key 后可手动下单。</div>`;
+    sheet(`<h4>${esc(s.symbol)} <span class="tag">${s.kind === "swap" ? "永续" : stock ? "美股" : "现货"}</span></h4>${specRows}${act}
       <button class="tm-lnk" id="ts-rm" style="margin-top:6px">从观察列表移除</button>`);
     $("#ts-rm").onclick = async () => { await api("/watch/remove", { account: acct, key: s.key }); closeSheet(); await loadAcct(); paint(); };
-    document.querySelectorAll("#sheetbox [data-side]").forEach(b => b.onclick = async () => {
-      b.disabled = true;
-      const r = await api("/order", { account: acct, kind: s.kind, symbol: s.symbol, side: b.dataset.side, size: s.min_size, type: "market" });
-      closeSheet(); toast(r.status === "placed" ? "模拟盘下单成功（手动）" : (r.message || "没成功")); await loadAcct(); paint();
-    });
+    document.querySelectorAll("#ts-usd [data-usd]").forEach(b => b.onclick = () => { usd = Number(b.dataset.usd); document.querySelectorAll("#ts-usd button").forEach(x => x.classList.toggle("on", x === b)); });
+    const buy = $("#sheetbox [data-buy]"); if (buy) buy.onclick = () => { buy.disabled = true; sendOrder(s, { side: "buy", usd }, "模拟盘下单成功（手动）"); };
+    const cl = $("#sheetbox [data-close]"); if (cl) cl.onclick = () => { cl.disabled = true; sendOrder(s, { close: true }, "已提交平仓（模拟盘）"); };
+    document.querySelectorAll("#sheetbox [data-side]").forEach(b => b.onclick = () => { b.disabled = true; sendOrder(s, { side: b.dataset.side, size: s.min_size }, "模拟盘下单成功（手动）"); });
   }
 
   let sTimer = null;
@@ -147,11 +182,10 @@
   }
 
   async function onClick(e) {
-    const t = e.target.closest("[data-act],[data-mode],[data-acct],[data-kind]"); if (!t || !view.contains(t)) return;
+    const t = e.target.closest("[data-act],[data-mode],[data-acct]"); if (!t || !view.contains(t)) return;
     const d = t.dataset;
     if (d.acct) { acct = d.acct; results = null; q = ""; await loadAcct(); paint(); return; }
     if (d.mode) { const r = await api("/mode", { account: acct, mode: d.mode }); if (r._s === 403) toast("试用版只读，切换需要主人码"); else { cur().mode = d.mode; toast("已切换：" + (MODES.find(m => m[0] === d.mode) || [])[1]); } paint(); return; }
-    if (d.kind && !d.act) { kind = d.kind; results = null; paint(); return; }
     switch (d.act) {
       case "back": stop(); onBack && onBack(); break;
       case "conn": connectSheet(); break;
