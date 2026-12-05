@@ -10,6 +10,7 @@ from flask import Blueprint, jsonify, request
 
 from .base import LABEL, BrokerError, OrderRequest, SRC_MANUAL, SRC_SYSTEM
 from .creds import Creds, VaultUnavailable, encrypt_creds
+from . import vaultsync
 from .guard import DemoGuardError
 from .registry import Registry
 from .router import Router
@@ -350,5 +351,43 @@ def make_blueprint(authed, limited, store: Store, registry: Registry = None, rou
                            reduce_only=bool(j.get("reduce_only")))
         r = rt.submit(aid, req, SRC_SYSTEM, str(j.get("strategy", "00")), j.get("signal_key"))
         return jsonify(label=LABEL, **asdict(r))
+
+
+    @bp.get("/vault-blob")
+    def vault_blob():
+        """主人码拉取已加密的保险箱（再封一层 Fernet）。响应里只有密文，没有明文 Key。供盒子上的快照循环写到 data 分支。"""
+        _, e = _owner()
+        if e:
+            return e
+        if limited("tvault", 30):
+            return jsonify(error="rate_limited"), 429
+        if not os.environ.get("QP_KEYS_KEY"):
+            return jsonify(error="vault_unavailable"), 503
+        try:
+            blob = vaultsync.pack(store)
+        except VaultUnavailable:
+            return jsonify(error="vault_unavailable"), 503
+        return jsonify(label=LABEL, blob=vaultsync.b64(blob), bytes=len(blob), has_creds=store.has_creds())
+
+    @bp.post("/vault-restore")
+    def vault_restore():
+        """主人码把密文保险箱写回本机（部署/重启后由盒子或启动拉取使用）。请求体只有密文。"""
+        _, e = _owner()
+        if e:
+            return e
+        if limited("tvaultw", 12):
+            return jsonify(error="rate_limited"), 429
+        if not os.environ.get("QP_KEYS_KEY"):
+            return jsonify(error="vault_unavailable"), 503
+        j = request.get_json(silent=True) or {}
+        try:
+            blob = vaultsync.from_b64(str(j.get("blob") or ""))
+            vaultsync.apply(store, blob)
+        except (VaultUnavailable, ValueError, Exception):
+            return jsonify(error="bad_blob", message="保险箱密文无效"), 400
+        for aid in list(store.accounts()):
+            reg.drop(aid)
+        return jsonify(ok=True, label=LABEL, has_creds=store.has_creds(),
+                       connected={aid: reg.connected(aid) for aid, acc in store.accounts().items() if acc.get("creds_enc")})
 
     return bp

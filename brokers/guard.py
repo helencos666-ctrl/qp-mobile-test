@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -82,14 +84,32 @@ def check_request(venue: str, env: str, method: str, url: str, headers: dict):
         raise DemoGuardError("拒绝：改单以外的 PUT/PATCH")
 
 
-def urllib_transport(method: str, url: str, headers: dict, body: str | None, timeout: float = 12):
-    """默认传输层：返回 (HTTP 状态码, 解析后的 JSON)。网络错误抛 OSError。"""
-    req = urllib.request.Request(url, data=body.encode() if body else None, headers=headers, method=method)
+def _broker_timeout(timeout):
+    if timeout is not None:
+        return float(timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        return float(os.environ.get("QP_BROKER_TIMEOUT", "8"))
+    except (TypeError, ValueError):
+        return 8.0
+
+
+def urllib_transport(method: str, url: str, headers: dict, body: str | None, timeout: float | None = None):
+    """默认传输层：返回 (HTTP 状态码, 解析后的 JSON)。网络错误抛 OSError。
+    默认超时 8 秒（可用 QP_BROKER_TIMEOUT 改），避免上游挂死卡住 gunicorn 线程。"""
+    req = urllib.request.Request(url, data=body.encode() if body else None, headers=headers, method=method)
+    tmo = _broker_timeout(timeout)
+    try:
+        with urllib.request.urlopen(req, timeout=tmo) as r:
             return r.status, json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
         try:
             return e.code, json.loads(e.read().decode() or "{}")
         except Exception:
             return e.code, {}
+    except (TimeoutError, socket.timeout) as e:
+        raise OSError("平台超时") from e
+    except urllib.error.URLError as e:
+        reason = e.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise OSError("平台超时") from e
+        raise OSError("连不上平台") from e

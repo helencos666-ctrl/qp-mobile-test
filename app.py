@@ -945,6 +945,8 @@ def create_app(fetch_tickers=None, market=None, start_liq=None, terminal_transpo
     from brokers.registry import Registry
     from brokers.store import Store
     _tstore = Store(os.environ.get("QP_STATE_FILE") or os.path.join(HERE, "data", "state", "terminal.json"))
+    from brokers import vaultsync
+    vaultsync.restore_on_boot(_tstore)
     app.register_blueprint(make_blueprint(authed, limited, _tstore, Registry(_tstore, transport=terminal_transport)))
 
     @app.route("/admin")

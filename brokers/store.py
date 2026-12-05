@@ -1,5 +1,5 @@
 """账户设置 / 观察列表 / 待确认信号 / 系统持仓账本，存成一个 JSON 文件（原子写）。
-默认放在 data/state/（已在 .gitignore）。Render 免费实例磁盘是临时的，重启会清空——正式版换数据库。"""
+默认放在 data/state/（已在 .gitignore）。Render 免费实例磁盘是临时的，重启会清空；加密后的账户/观察列表由 vaultsync 在启动时从 data 分支的 vault.enc 恢复（明文 Key 不进 git/环境变量/日志）。"""
 from __future__ import annotations
 
 import json
@@ -125,3 +125,27 @@ class Store:
     def event(self, aid, kind, msg):
         self.d["events"].append({"ts": int(time.time()), "account": aid, "kind": kind, "msg": str(msg)[:200]})
         self.d["events"] = self.d["events"][-200:]
+
+    def has_creds(self):
+        return any(a.get("creds_enc") for a in self.d["accounts"].values())
+
+    def export_vault_payload(self):
+        accs = {}
+        for aid, acc in self.d["accounts"].items():
+            accs[aid] = {k: acc.get(k) for k in ("venue", "label", "env", "mode", "kill", "policy", "limits", "creds_enc")}
+        return {"accounts": accs, "watch": self.d.get("watch") or {}}
+
+    def import_vault_payload(self, payload: dict):
+        with self.lock:
+            for aid, acc in (payload.get("accounts") or {}).items():
+                if not isinstance(acc, dict):
+                    continue
+                if aid not in self.d["accounts"]:
+                    self.d["accounts"][aid] = {**acc, "env": acc.get("env") or "demo"}
+                else:
+                    for k in ("creds_enc", "mode", "kill", "policy", "limits"):
+                        if k in acc:
+                            self.d["accounts"][aid][k] = acc[k]
+            if isinstance(payload.get("watch"), dict):
+                self.d["watch"] = payload["watch"]
+            self.save()
