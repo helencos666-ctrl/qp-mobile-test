@@ -178,24 +178,40 @@ class PublicMarket:
 
     # ---------------- 多交易所汇总（全部是各家免费公开接口，无密钥）----------------
     def _ex_binance(self, c):
+        """USDT 本位 + 币本位。主接口失败时退回 futures/data 的历史接口（给的就是 USD 价值）。"""
         s = c + "USDT"
-        mp = _http_json(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={s}")
-        mark = _f(mp.get("markPrice"))
-        oi = _f(_http_json(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={s}").get("openInterest"))
-        usd = oi * mark
-        try:  # 币本位永续（BTC 每张 100 USD，ETH 每张 10 USD）
+        hist = None
+        try:
+            h = _http_json(f"https://fapi.binance.com/futures/data/openInterestHist?symbol={s}&period=1h&limit=25")
+            hist = (_f(h[0]["sumOpenInterestValue"]), _f(h[-1]["sumOpenInterestValue"]))
+        except Exception:
+            pass
+        mark = fund = None
+        try:
+            mp = _http_json(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={s}")
+            mark, fund = _f(mp.get("markPrice")), _f(mp.get("lastFundingRate"))
+        except Exception:
+            pass
+        usd = None
+        try:
+            usd = _f(_http_json(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={s}").get("openInterest")) * (mark or 0)
+        except Exception:
+            pass
+        if not usd:
+            if not hist:
+                raise RuntimeError("binance usdm unavailable")
+            usd = hist[1]
+        chg = round((hist[1] / hist[0] - 1) * 100, 2) if hist and hist[0] else None
+        try:  # 币本位永续（BTC 每张 100 USD，ETH 每张 10 USD）；主接口失败则退回历史接口
             d = _http_json(f"https://dapi.binance.com/dapi/v1/openInterest?symbol={c}USD_PERP")
             usd += _f(d.get("openInterest")) * (100 if c == "BTC" else 10)
         except Exception:
-            pass
-        chg = None
-        try:
-            h = _http_json(f"https://fapi.binance.com/futures/data/openInterestHist?symbol={s}&period=1h&limit=25")
-            v0, v1 = _f(h[0]["sumOpenInterestValue"]), _f(h[-1]["sumOpenInterestValue"])
-            chg = round((v1 / v0 - 1) * 100, 2) if v0 else None
-        except Exception:
-            pass
-        return {"oi_usd": usd, "chg": chg, "funding": _f(mp.get("lastFundingRate"))}
+            try:
+                h2 = _http_json(f"https://dapi.binance.com/futures/data/openInterestHist?pair={c}USD&contractType=PERPETUAL&period=1h&limit=2")
+                usd += _f(h2[-1]["sumOpenInterest"]) * (100 if c == "BTC" else 10)
+            except Exception:
+                pass
+        return {"oi_usd": usd, "chg": chg, "funding": fund}
 
     def _ex_okx(self, c):
         usd = 0.0
@@ -312,12 +328,13 @@ class PublicMarket:
                     jobs.append((c, key, ex.submit(fns[key], c)))
                 jobs.append((c, "_ratio", ex.submit(self._ratios, c)))
                 jobs.append((c, "_liqgate", ex.submit(self._liq_gate, c)))
-            res = {}
+            res = {}; errs = {}
             for c, key, fut in jobs:
                 try:
                     res[(c, key)] = fut.result(timeout=20)
-                except Exception:
+                except Exception as e:
                     res[(c, key)] = None
+                    errs[(c, key)] = (type(e).__name__ + ":" + str(e))[:80]
         out = {"source": "各交易所免费公开接口", "coins": {}, "exchanges": [{"id": k, "name": n, "color": col} for k, n, col in self.EXCHANGES]}
         for c in ("BTC", "ETH"):
             exs = {}
@@ -343,6 +360,7 @@ class PublicMarket:
                                "chg_n": len(ch), "funding_avg": fr_avg, "exchanges": exs, "ratios": ratios,
                                "acc_avg": round(sum(acc) / len(acc), 2) if acc else None, "acc_n": len(acc),
                                "top_avg": round(sum(top) / len(top), 2) if top else None, "top_n": len(top),
+                               "errs": {k: errs[(c, k)] for k, _, _ in self.EXCHANGES if (c, k) in errs},
                                "liq_gate": res.get((c, "_liqgate"))}
         return out if any(out["coins"][c]["n_ok"] for c in out["coins"]) else None
 
