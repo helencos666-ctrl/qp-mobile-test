@@ -18,7 +18,7 @@ const cls = x => x > 0 ? "up" : x < 0 ? "dn" : "";
 const kst = () => new Date(Date.now() + 9 * 3600e3).toISOString().replace("T", " ").slice(0, 19);
 const hhmmss = ms => new Date(ms + 9 * 3600e3).toISOString().slice(11, 19);
 
-let ui = Object.assign({ mkt: "perp", asset: "BTC", tf: "15m", dir: "open", spotSide: "buy", type: "market", lev: 3, qty: "", price: "", pct: 0, tpsl: false, tp: "", sl: "", btab: "pos", prec: 1 },
+let ui = Object.assign({ mkt: "perp", asset: "BTC", tf: "15m", dir: "open", spotSide: "buy", type: "market", lev: 3, qty: "", price: "", pct: 0, tpsl: false, tp: "", sl: "", btab: "pos", prec: 1, s07: true },
   (() => { try { return JSON.parse(localStorage.getItem(UI_KEY) || "{}"); } catch (e) { return {}; } })());
 let book = S.load();
 let px = { prices: {}, source: "", as_of: 0, live: false };
@@ -363,6 +363,48 @@ function patchLastCandle() {
 }
 function ma(arr, n, i) { if (i + 1 < n) return null; let s = 0; for (let k = i - n + 1; k <= i; k++) s += arr[k][4]; return s / n; }
 function idxAt(x) { const cv = $("#tr-chart"); const cw = (cv.clientWidth - 52) / vis; const end = candles.length - off; const start = Math.max(0, end - vis); return Math.max(start, Math.min(end - 1, start + Math.floor(x / cw))); }
+/* ---------- K 线上的持仓线：虚拟仓位（入场/止盈/止损/强平）、限价委托、可选 S07 纸面持仓 ---------- */
+function chartLevels() {
+  const a = ui.asset, out = [], d = pxDec(a);
+  (book.positions || []).filter(p => p.asset === a).forEach(p => {
+    if (p.kind === "spot") { out.push({ px: p.entry, t: "现货成本", col: "#4fc3e8", k: "pos" }); return; }
+    const L = p.side === "long", c = L ? "up" : "dn";
+    out.push({ px: p.entry, t: (L ? "多 " : "空 ") + p.leverage + "x 入场", col: c, k: "pos", solid: true });
+    if (p.tp) out.push({ px: p.tp, t: "止盈", col: "up", k: "tp" });
+    if (p.sl) out.push({ px: p.sl, t: "止损", col: "dn", k: "sl" });
+    if (p.liq) out.push({ px: p.liq, t: "强平", col: "#ffb020", k: "liq" });
+  });
+  (book.orders || []).filter(o => o.asset === a).forEach(o => out.push({ px: o.price, t: "委托 " + (o.side === "buy" || o.side === "long" ? "买" : "卖") + (o.mode === "perp" ? "(" + (o.side === "long" ? "多" : "空") + ")" : ""), col: "#9aa0ff", k: "ord" }));
+  if (ui.s07 !== false && window.QPApp && window.QPApp._snap) {
+    try {
+      const sn = window.QPApp._snap(), ps = (sn && sn.signals && sn.signals.s07 && sn.signals.s07.positions) || [];
+      ps.filter(p => p.asset === a).forEach(p => {
+        out.push({ px: p.entry, t: "S07纸面 " + p.dir + " 入场", col: "#c58bff", k: "s07" });
+        if (p.stop) out.push({ px: p.stop, t: "S07 止损", col: "#c58bff", k: "s07" });
+      });
+    } catch (e) {}
+  }
+  return out.filter(l => l.px > 0);
+}
+function drawLevels(g, W, H, Y, lo, hi, UP, DN, gut, d) {
+  const lv = chartLevels(); if (!lv.length) return;
+  g.save(); g.font = "10px sans-serif"; g.textAlign = "left";
+  const used = [];
+  lv.forEach(l => {
+    const col = l.col === "up" ? UP : l.col === "dn" ? DN : l.col;
+    let y = Y(l.px), edge = "";
+    if (l.px > hi) { y = 9; edge = "▲"; } else if (l.px < lo) { y = H - 40; edge = "▼"; }
+    while (used.some(u => Math.abs(u - y) < 12)) y += 12;  // 避免标签重叠
+    used.push(y);
+    g.strokeStyle = col; g.lineWidth = l.solid ? 1.4 : 1; g.setLineDash(l.solid ? [] : [5, 3]); g.globalAlpha = .9;
+    const ly = edge ? y : Y(l.px); g.beginPath(); g.moveTo(0, ly); g.lineTo(W - gut, ly); g.stroke(); g.setLineDash([]);
+    const txt = edge + l.t + " " + nf(l.px, d), tw = g.measureText(txt).width + 8;
+    g.fillStyle = "rgba(10,10,12,.82)"; g.fillRect(4, y - 7, tw, 14); g.strokeStyle = col; g.lineWidth = 1; g.strokeRect(4.5, y - 6.5, tw - 1, 13);
+    g.fillStyle = col; g.fillText(txt, 8, y + 3.5);
+    g.fillStyle = col; g.fillRect(W - gut, y - 7, gut, 14); g.fillStyle = "#000"; g.fillText(nf(l.px, d), W - gut + 3, y + 3.5);
+  });
+  g.restore();
+}
 function drawChart() {
   const cv = $("#tr-chart"); if (!cv) return;
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; if (!W) return;
@@ -374,6 +416,8 @@ function drawChart() {
   let hi = -Infinity, lo = Infinity, vmax = 0;
   slice.forEach(c => { if (c[2] > hi) hi = c[2]; if (c[3] < lo) lo = c[3]; if (c[5] > vmax) vmax = c[5]; });
   for (let i = start; i < end; i++) { [20, 60].forEach(n => { const v = ma(candles, n, i); if (v) { if (v > hi) hi = v; if (v < lo) lo = v; } }); }
+  const lastC = candles[end - 1] ? candles[end - 1][4] : hi;
+  chartLevels().forEach(l => { if (Math.abs(l.px / lastC - 1) < 0.12) { if (l.px > hi) hi = l.px; if (l.px < lo) lo = l.px; } });
   const padv = (hi - lo) * 0.06 || hi * 0.001; hi += padv; lo -= padv;
   const volH = 34, ph = H - volH - 4, Y = v => 4 + (hi - v) / (hi - lo) * (ph - 8);
   g.strokeStyle = "#17171b"; g.lineWidth = 1; g.fillStyle = "#7a7a80"; g.font = "10px sans-serif"; g.textAlign = "left";
@@ -390,6 +434,7 @@ function drawChart() {
   const li = end - 1, last = candles[li][4];
   g.setLineDash([3, 3]); g.strokeStyle = "#8a8a90"; g.beginPath(); g.moveTo(0, Y(last)); g.lineTo(W - gut, Y(last)); g.stroke(); g.setLineDash([]);
   g.fillStyle = "#26262c"; g.fillRect(W - gut, Y(last) - 8, gut, 16); g.fillStyle = "#fff"; g.fillText(nf(last, pxDec(ui.asset) > 2 ? 4 : last >= 100 ? 1 : 3), W - gut + 3, Y(last) + 3);
+  drawLevels(g, W, H, Y, lo, hi, UP, DN, gut, pxDec(ui.asset));
   let info = candles[li];
   if (sel >= start && sel < end) { const x = (sel - start) * cw + cw / 2; g.strokeStyle = "#8a8a90"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); g.setLineDash([]); info = candles[sel]; }
   const li2 = candles.indexOf(info), m20 = ma(candles, 20, li2), m60 = ma(candles, 60, li2), d = pxDec(ui.asset);
@@ -404,8 +449,10 @@ async function pairSheet() {
 }
 async function gearSheet() {
   const cur = window.QPApp.getUD();
-  const v = await choiceSheet("涨跌颜色", [{ v: "gu", label: "绿涨红跌（默认，同 OKX）" }, { v: "ru", label: "红涨绿跌" }], cur);
-  if (v) { window.QPApp.setUD(v); drawChart(); renderAll(); }
+  const v = await choiceSheet("设置", [{ v: "gu", label: "涨跌颜色：绿涨红跌（默认，同 OKX）" }, { v: "ru", label: "涨跌颜色：红涨绿跌" },
+    { v: "s07", label: "K 线显示 S07 纸面持仓线：" + (ui.s07 !== false ? "开（点此关闭）" : "关（点此打开）") }], cur);
+  if (v === "s07") { ui.s07 = ui.s07 === false; saveUI(); drawChart(); }
+  else if (v) { window.QPApp.setUD(v); drawChart(); renderAll(); }
 }
 function levSheet() {
   const a = ui.asset, M = maxLevOf(a), picks = [1, 3, 5, 10, 20, 50, 100].filter(x => x < M).concat([M]);
@@ -513,7 +560,7 @@ function renderBottom(force) {
   $("#tr-bt").innerHTML = [["ord", `委托(${book.orders.length})`], ["pos", `仓位(${book.positions.length})`], ["his", "历史成交"], ["ast", "资产"]].map(([k, l]) => `<button type="button" data-bt="${k}" class="${t === k ? "on" : ""}">${l}</button>`).join("");
   const key = t + "|" + book.orders.map(o => o.id).join(",") + "|" + book.positions.map(p => p.id + ":" + p.qty + ":" + p.tp + ":" + p.sl).join(",") + "|" + book.history.length + ":" + ((book.history[0] || {}).id || 0);
   const box = $("#tr-bottom");
-  if (force || key !== bottomKey) { bottomKey = key; box.innerHTML = bottomHtml(t); }
+  if (force || key !== bottomKey) { bottomKey = key; box.innerHTML = bottomHtml(t); drawChart(); }
   patchBottom();
 }
 function empty(msg, sub) { return `<div class="tr-empty"><div style="font-size:34px">◌</div><b>${msg}</b>${sub || ""}</div>`; }
@@ -556,5 +603,5 @@ function patchBottom() {
   }
 }
 
-window.QPTrade = { show, hide, redraw: () => { if (root) { drawChart(); renderAll(); } } };
+window.QPTrade = { levels: chartLevels, show, hide, redraw: () => { if (root) { drawChart(); renderAll(); } } };
 })();

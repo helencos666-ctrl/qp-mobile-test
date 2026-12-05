@@ -175,6 +175,74 @@ class PublicMarket:
         out = {x["instId"]: {"last": _f(x["last"]), "ts": int(_f(x.get("ts")) or 0)} for x in (d.get("data") or []) if x["instId"] in insts}
         return {"source": "okx-public", "marks": out} if out else None
 
+    def _senti_coin(self, c):
+        ctval = {"BTC": 0.01, "ETH": 0.1}
+        inst = c + "-USDT-SWAP"
+        item = {}
+        try:
+            d = (_http_json(f"https://www.okx.com/api/v5/public/funding-rate?instId={inst}").get("data") or [{}])[0]
+            item["funding"] = _f(d.get("fundingRate"))
+            item["next_funding_ts"] = int(_f(d.get("nextFundingTime")) or 0)
+        except Exception:
+            pass
+        try:
+            rows = (_http_json(f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy={c}&period=1H").get("data") or [])
+            rows = sorted([[int(r[0]), _f(r[1])] for r in rows], key=lambda r: r[0])
+            if len(rows) >= 2:
+                ref = next((r for r in reversed(rows) if rows[-1][0] - r[0] >= 24 * 3600e3), rows[0])
+                item["oi_usd"] = rows[-1][1]
+                item["oi_chg_pct"] = round((rows[-1][1] / ref[1] - 1) * 100, 2) if ref[1] else None
+                item["oi_span_h"] = round((rows[-1][0] - ref[0]) / 3600e3)
+        except Exception:
+            pass
+        if "oi_chg_pct" not in item:  # 币安兜底
+            try:
+                rows = _http_json(f"https://fapi.binance.com/futures/data/openInterestHist?symbol={c}USDT&period=1h&limit=25")
+                v = [_f(r["sumOpenInterestValue"]) for r in rows]
+                if len(v) >= 2 and v[0]:
+                    item["oi_usd"] = v[-1]; item["oi_chg_pct"] = round((v[-1] / v[0] - 1) * 100, 2); item["oi_span_h"] = len(v) - 1
+            except Exception:
+                pass
+        try:
+            lu = su = n = 0; t0 = None; cur = ""; now_ms = int(time.time() * 1000)
+            for _ in range(5):  # 每页 100 笔，往前翻页，最多 5 页或覆盖 24 小时
+                dd = _http_json(f"https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly={c}-USDT&state=filled&limit=100" + (f"&after={cur}" if cur else ""))
+                page = [x for blk in (dd.get("data") or []) for x in (blk.get("details") or [])]
+                if not page:
+                    break
+                for x in page:
+                    usd = _f(x.get("sz")) * ctval[c] * _f(x.get("bkPx")); ts = int(_f(x.get("ts")) or 0)
+                    if now_ms - ts > 24 * 3600e3:
+                        continue
+                    if x.get("posSide") == "long": lu += usd
+                    else: su += usd
+                    n += 1; t0 = ts if t0 is None else min(t0, ts)
+                cur = min(int(_f(x.get("ts")) or 0) for x in page)
+                if now_ms - cur > 24 * 3600e3 or len(page) < 100:
+                    break
+            if n:
+                item["liq"] = {"long_usd": round(lu), "short_usd": round(su), "n": n, "since_ts": t0}
+        except Exception:
+            pass
+        return item
+
+    def sentiment(self):
+        """衍生品情绪：资金费率 / 持仓量 24h 变化 / 可见爆仓（仅 OKX 公开强平单）/ 恐慌贪婪。只读公开数据。"""
+        out = {"source": "okx-public + alternative.me", "coins": {}}
+        ctval = {"BTC": 0.01, "ETH": 0.1}
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as ex:
+            for c, item in zip(("BTC", "ETH"), ex.map(self._senti_coin, ("BTC", "ETH"))):
+                if item:
+                    out["coins"][c] = item
+        try:
+            d = _http_json("https://api.alternative.me/fng/?limit=2")
+            r = d["data"]
+            out["fng"] = {"value": int(r[0]["value"]), "label": r[0]["value_classification"], "prev": int(r[1]["value"]) if len(r) > 1 else None, "ts": int(r[0]["timestamp"])}
+        except Exception:
+            pass
+        return out if (out["coins"] or out.get("fng")) else None
+
     def ratio(self):
         """OKX 公开 rubik：全市场账户多空比 + 大户（top trader）持仓/账户多空比，近 12 小时。"""
         out = {"source": "okx-public", "coins": {}}
@@ -314,7 +382,7 @@ def create_app(fetch_tickers=None, market=None):
     def load_snapshot():
         now = time.time()
         if snap_cache["data"] is not None and now - snap_cache["t"] < SNAP_TTL:
-            return dict(snap_cache["data"])
+            return dict(snap_cache["data"], _src=snap_cache.get("src", "bundled"))
         remote, bundled = _remote(), None
         best = remote
         if best is None:
@@ -534,6 +602,16 @@ def create_app(fetch_tickers=None, market=None):
             return jsonify(error="no_data", label=LABEL_V), 503
         sel = {i: v for i, v in val["marks"].items() if i in insts}
         return jsonify({"source": val["source"], "marks": sel, "stale": stale, "as_of": int(time.time()), "label": LABEL_V})
+
+    @app.route("/api/m/sentiment")
+    def sentiment():
+        bad = need_auth("senti", 300)
+        if bad:
+            return bad
+        val, stale = cached(("senti",), 120, mk.sentiment)
+        if not val:
+            return jsonify(error="no_data", label=LABEL_V), 503
+        return jsonify(dict(val, stale=stale, as_of=int(time.time()), label="公开数据，纸面观察，不是下单建议"))
 
     @app.route("/api/m/ratio")
     def ratio():

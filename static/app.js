@@ -27,6 +27,7 @@ function liveLabel(){ return marks.live?`更新于 ${marks.time}（实时，OKX 
 let marksTimer=null;
 async function pullMarks(){
  if(!snap||document.hidden||(tab!=="sig"&&tab!=="home"))return;
+ if(tab==="home")pullSenti();
  const tok=localStorage.getItem(KEY),ins=allInsts(); if(!tok||!ins.length)return;
  try{ const r=await fetch("/api/m/marks?insts="+ins.join(","),{headers:{Authorization:"Bearer "+tok}}); if(!r.ok)return; const j=await r.json();
   Object.keys(j.marks||{}).forEach(k=>{ if(j.marks[k].last>0)marks.px[k]=j.marks[k].last; });
@@ -36,9 +37,38 @@ async function pullMarks(){
 function startMarks(){ stopMarks(); pullMarks(); marksTimer=setInterval(pullMarks,4000); }
 function stopMarks(){ if(marksTimer){clearInterval(marksTimer);marksTimer=null;} }
 
+
+/* ---------- 首页：衍生品情绪条（公开数据；爆仓只算 OKX 可见） ---------- */
+let senti=null, sentiAt=0;
+async function pullSenti(){
+ const tok=localStorage.getItem(KEY); if(!tok||document.hidden||Date.now()-sentiAt<45000)return; sentiAt=Date.now();
+ const H={headers:{Authorization:"Bearer "+tok}};
+ try{ const [a,b]=await Promise.all([fetch("/api/m/sentiment",H),fetch("/api/m/ratio",H)]);
+  if(a.ok)senti=await a.json(); if(b.ok)ratio=await b.json();
+  if(tab==="home"){const y=view.scrollTop;view.innerHTML=home(snap);view.scrollTop=y;} }catch(e){}
+}
+const lastOf=a=>a&&a.length?a[a.length-1][1]:null;
+function fng(){ const f=senti&&senti.fng; if(!f)return ""; const c=f.value<=25?"dn":f.value>=75?"up":"gold"; const L={"Extreme Fear":"极度恐慌","Fear":"恐慌","Neutral":"中性","Greed":"贪婪","Extreme Greed":"极度贪婪"}[f.label]||f.label;
+ return `<span class="tag ${f.value<=25?"no":f.value>=75?"ok":"warn"}">恐慌贪婪 ${f.value} ${L}</span>`; }
+function sentiBar(d){
+ const wv=(d.feed&&d.feed.wv&&d.feed.wv.agg)||{}, now=Date.now();
+ const coin=c=>{ const S=senti&&senti.coins&&senti.coins[c]||{}, R=ratio&&ratio.coins&&ratio.coins[c]||{}, W=wv[c]||{};
+  const fr=S.funding==null?null:S.funding*100, acc=lastOf(R.account), tp=lastOf(R.top_pos);
+  const liq=S.liq?`<span class="dn">多头 ${usd(S.liq.long_usd)}</span> / <span class="up">空头 ${usd(S.liq.short_usd)}</span> <span class="mut small">（OKX 可见，近 ${Math.max(1,Math.round((now-S.liq.since_ts)/60000))<90?Math.max(1,Math.round((now-S.liq.since_ts)/60000))+" 分钟":Math.round((now-S.liq.since_ts)/3600000)+" 小时"} ${S.liq.n} 笔）</span>`:`<span class="mut">--</span>`;
+  return `<div class="card sbar"><div class="row" style="padding-top:0"><b>${c}</b><span class="mut small">永续 · 公开数据</span></div>
+  <div class="grid2" style="margin:0">
+   <div class="kv"><div class="k">资金费率（8h）</div><div class="v ${fr==null?"mut":fr>0?"up":fr<0?"dn":"mut"}">${fr==null?"--":(fr>0?"+":"")+n(fr,4)+"%"}</div></div>
+   <div class="kv"><div class="k">持仓量 OI · ${S.oi_span_h||24}h</div><div class="v">${S.oi_usd==null?"--":usd(S.oi_usd)} <span class="small ${cls(S.oi_chg_pct)}">${S.oi_chg_pct==null?"":pc(S.oi_chg_pct,1)}</span></div></div>
+   <div class="kv"><div class="k">全市场 多空比（账户）</div><div class="v">${acc==null?"--":n(acc,2)}</div></div>
+   <div class="kv"><div class="k">OKX 大户 多空比（持仓）</div><div class="v">${tp==null?"--":n(tp,2)}</div></div></div>
+  <div class="row" style="border:0;padding:6px 0 0"><span class="small mut">追踪鲸鱼多头占</span><span class="small">${W.long_pct==null?"--":n(W.long_pct,1)+"%"} <span class="mut">（${usd(W.long_usd||0)} 多 / ${usd(W.short_usd||0)} 空）</span></span></div>
+  <div class="row" style="border:0;padding:3px 0 0;align-items:flex-start"><span class="small mut" style="white-space:nowrap">可见爆仓</span><span class="small" style="text-align:right">${liq}</span></div></div>`; };
+ return `<div class="sec" style="margin-top:0">市场情绪 ${fng()}</div>${coin("BTC")}${coin("ETH")}
+ <div class="mut small" style="margin:0 2px 10px">数据：OKX 公开接口、alternative.me；爆仓仅 OKX 可见部分，不是全网；纸面观察，不是下单建议。${senti?"":"（加载中…）"}</div>`; }
+
 function home(d){const h=d.home,t=d.signals.trend_a;
  const eqs=h.sleeves.map(s=>sleeveEq(s)), tot=eqs.reduce((a,b)=>a+b,0), pnl=(tot/h.total_capital-1)*100;
- return `<div class="card"><div class="mut small">纸面总权益（5 个策略账本合计，虚拟，随行情实时）</div>
+ return sentiBar(d)+`<div class="card"><div class="mut small">纸面总权益（5 个策略账本合计，虚拟，随行情实时）</div>
  <div class="big">${n(tot)} <span class="small mut">USDT</span></div>
  <div class="${cls(pnl)} mid">${pc(pnl)}</div><div class="mut small">虚拟本金 ${n(h.total_capital,0)} · ${liveLabel()}</div></div>
  <div class="grid2"><div class="kv"><div class="k">最大回撤（最差账本）</div><div class="v dn">-${n(h.max_dd_pct)}%</div></div>
@@ -153,6 +183,7 @@ function render(){ $("#ttl").textContent=TITLES[tab];
  if(window.QPTrade)window.QPTrade.hide();
  $("#asof").textContent=snapLabel();
  if(tab==="home"||tab==="sig")startMarks(); else stopMarks();
+ if(tab==="home")pullSenti();
  if(!snap){view.innerHTML=`<div class="card mut">加载中…</div>`;return;}
  const f={home,sig,rank,feed,me}[tab]; view.innerHTML=f(snap); view.scrollTop=0;
  const o=$("#out"); if(o)o.onclick=()=>{localStorage.removeItem(KEY);localStorage.removeItem(CK);snap=null;showLock();};
